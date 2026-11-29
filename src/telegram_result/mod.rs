@@ -8,11 +8,9 @@
 
 use std::sync::LazyLock;
 
-use serde::Deserialize;
-
 use axum::{
     http::{
-        HeaderValue, StatusCode,
+        HeaderValue,
         header::{CACHE_CONTROL, CONTENT_TYPE},
     },
     response::{IntoResponse, Response},
@@ -23,18 +21,9 @@ use sha2::{Digest as _, Sha256};
 const SCRIPT: &str = include_str!("page.js");
 const STYLE: &str = include_str!("page.css");
 
-/// The visual stages of a first sign-in, in order. The last one is the
-/// result: the account and its Bond are new.
-const FIRST_STAGES: [&str; 4] = [
-    "Створюємо акаунт",
-    "Привʼязуємо Telegram",
-    "Налаштовуємо ідентичність",
-    "Bond створено успішно",
-];
-
-/// The visual stages of a sign-in to an account that already exists. It
-/// creates nothing, so it never says so.
-const RETURNING_STAGES: [&str; 4] = [
+/// The visual stages of a sign-in. Core does not tell this page whether the
+/// account is new, so the words fit a first sign-in and a returning one.
+const SIGN_IN_STAGES: [&str; 4] = [
     "Перевіряємо вхід",
     "Звіряємо Telegram",
     "Відкриваємо сесію",
@@ -50,18 +39,6 @@ const APPROVAL_STAGES: [&str; 4] = [
     "Відкриваємо сесію",
     "Вхід виконано",
 ];
-
-/// What the callback page tells the person.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Outcome {
-    /// A verified first sign-in: the account is created.
-    FirstSignIn,
-    /// A verified sign-in to an existing account.
-    Returning,
-    /// The sign-in failed.
-    Failed,
-}
 
 const SCENE: &str = concat!(
     "<div class=\"world-scene\" aria-hidden=\"true\">",
@@ -129,20 +106,12 @@ fn success_body(labels: &[&str]) -> String {
     )
 }
 
-const FAILURE_BODY: &str = "<div class=\"panel error\"><h1>Вхід не вдався · Sign-in failed</h1>\
-    <p>Надішли /login у чаті з ботом ще раз. Send /login in the bot chat again.</p>\
-    <button id=\"back\" type=\"button\">Повернутися в чат</button></div>";
-
-pub(crate) fn callback_page(outcome: Outcome, progress_origin: &str) -> Response {
-    let (status, body) = match outcome {
-        Outcome::FirstSignIn => (StatusCode::OK, success_body(&FIRST_STAGES)),
-        Outcome::Returning => (StatusCode::OK, success_body(&RETURNING_STAGES)),
-        Outcome::Failed => (StatusCode::BAD_REQUEST, FAILURE_BODY.to_owned()),
-    };
-    let mood = match outcome {
-        Outcome::Failed => "sad",
-        Outcome::FirstSignIn | Outcome::Returning => "neutral",
-    };
+/// The page starts neutral and with its first stage pending. Whether it
+/// plays the stages, asks for approval or refuses is the progress route's
+/// answer, never this request's.
+pub(crate) fn callback_page(progress_origin: &str) -> Response {
+    let body = success_body(&SIGN_IN_STAGES);
+    let mood = "neutral";
     let html = format!(
         "<!doctype html><html class=\"playing\" lang=\"uk\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\
@@ -150,7 +119,7 @@ pub(crate) fn callback_page(outcome: Outcome, progress_origin: &str) -> Response
          <style>{STYLE}</style></head>\
          <body data-progress-origin=\"{progress_origin}\" data-avaia-mood=\"{mood}\">{SCENE}<main>{body}</main><script>{SCRIPT}</script></body></html>"
     );
-    let mut response = (status, html).into_response();
+    let mut response = html.into_response();
     let headers = response.headers_mut();
     headers.insert(
         CONTENT_TYPE,
@@ -175,10 +144,10 @@ pub(crate) fn callback_page(outcome: Outcome, progress_origin: &str) -> Response
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::to_bytes;
+    use axum::{body::to_bytes, http::StatusCode};
 
-    async fn render(outcome: Outcome) -> (StatusCode, String, String) {
-        let page = callback_page(outcome, "https://nilx.one");
+    async fn render() -> (StatusCode, String, String) {
+        let page = callback_page("https://nilx.one");
         let status = page.status();
         let csp = page.headers()["content-security-policy"]
             .to_str()
@@ -189,12 +158,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_first_sign_in_plays_the_creation_stages_and_closes_the_mini_app() {
-        let (status, csp, body) = render(Outcome::FirstSignIn).await;
+    async fn the_page_starts_neutral_and_lets_progress_decide() {
+        let (status, csp, body) = render().await;
         assert_eq!(status, StatusCode::OK);
-        for stage in FIRST_STAGES {
+        for stage in SIGN_IN_STAGES {
             assert!(body.contains(stage), "{stage}");
         }
+        // The face starts neutral; only the progress answer changes it.
+        assert!(body.contains(
+            r#"<body data-progress-origin="https://nilx.one" data-avaia-mood="neutral">"#
+        ));
         assert!(body.contains("web_app_close") && body.contains("web_app_trigger_haptic_feedback"));
         assert!(!body.contains("telegram-web-app.js"));
         assert!(
@@ -209,21 +182,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_returning_sign_in_never_says_it_creates_an_account() {
-        let (status, _, body) = render(Outcome::Returning).await;
-        assert_eq!(status, StatusCode::OK);
-        for stage in RETURNING_STAGES {
-            assert!(body.contains(stage), "{stage}");
-        }
-        for stage in FIRST_STAGES {
-            assert!(!body.contains(stage), "{stage}");
-        }
-        assert!(body.contains("web_app_close"));
-    }
-
-    #[tokio::test]
-    async fn a_success_page_carries_the_approval_stages_hidden_and_may_ask_its_host() {
-        let (_, csp, body) = render(Outcome::Returning).await;
+    async fn the_page_carries_the_approval_stages_hidden_and_reads_only_its_host() {
+        let (_, csp, body) = render().await;
         assert!(body.contains("id=\"approval\" aria-label=\"Підтвердження входу\" hidden>"));
         for stage in APPROVAL_STAGES {
             assert!(body.contains(stage), "{stage}");
@@ -234,17 +194,17 @@ mod tests {
 
     #[tokio::test]
     async fn the_inline_script_and_style_are_exactly_what_the_policy_admits() {
-        let (_, _, body) = render(Outcome::Returning).await;
+        let (_, _, body) = render().await;
         assert!(body.contains(&format!("<script>{SCRIPT}</script>")));
         assert!(body.contains(&format!("<style>{STYLE}</style>")));
         assert_eq!(body.matches("<script").count(), 1);
     }
 
-    #[tokio::test]
-    async fn a_refused_sign_in_shows_no_stages() {
-        let (status, _, body) = render(Outcome::Failed).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(!body.contains("id=\"stages\""));
-        assert!(body.contains("Sign-in failed"));
+    #[test]
+    fn a_page_without_a_recorded_state_refuses_instead_of_waiting() {
+        // No state in the fragment means Core refused the callback before it
+        // recorded an outcome; the page must not poll or wait for one.
+        assert!(SCRIPT.contains("if (!state || !window.fetch)"));
+        assert!(SCRIPT.contains("refuse(failed)"));
     }
 }

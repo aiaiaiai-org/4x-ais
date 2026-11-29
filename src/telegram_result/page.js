@@ -129,8 +129,11 @@
     }
   } catch (e) { /* A WebView may disable the History API. */ }
   var unavailable = 'Не вдалося перевірити вхід. Повернися в чат, щоб перевірити результат.';
+  var failed = 'Вхід не вдався. Надішли /login у чаті ще раз.';
+  // Core sends a state only once it recorded how the callback went. Without
+  // one it refused the callback, so there is nothing to wait for.
   if (!state || !window.fetch) {
-    refuse(unavailable);
+    refuse(failed);
     return;
   }
   // Until the host answers, the first stage spins; nothing is checked yet.
@@ -153,7 +156,7 @@
         case 'declined':
           return refuse('Вхід не підтверджено. Чат лишився неактивним.');
         case 'failed':
-          return refuse('Вхід не вдався. Надішли /login у чаті ще раз.');
+          return refuse(failed);
         case 'waiting': break;
         default: return refuse(unavailable);
       }

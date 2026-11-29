@@ -2758,7 +2758,7 @@ async fn a_telegram_chat_login_page_hands_its_init_data_to_the_client_only() {
 #[tokio::test]
 async fn telegram_result_only_reads_the_registered_0x1_callback_origin() {
     let app = app().await;
-    let uri = "/0x1/telegram/result?client_id=0x1&outcome=returning";
+    let uri = "/0x1/telegram/result?client_id=0x1";
     let reply = send(&app, get(uri)).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert!(

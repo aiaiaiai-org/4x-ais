@@ -149,10 +149,11 @@ pub(crate) fn now() -> u64 {
         .unwrap_or_default()
 }
 
+/// Core sends only the client. The page reads how the sign-in went from
+/// Core's progress route, with the state Core put in the fragment.
 #[derive(Deserialize)]
 struct ResultQuery {
     client_id: String,
-    outcome: crate::telegram_result::Outcome,
 }
 
 async fn telegram_result(
@@ -171,7 +172,7 @@ async fn telegram_result(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    crate::telegram_result::callback_page(query.outcome, &origin_of(callback))
+    crate::telegram_result::callback_page(&origin_of(callback))
 }
 
 async fn telegram_script() -> Response {
