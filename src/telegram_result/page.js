@@ -45,13 +45,38 @@
   send('web_app_set_header_color', { color: '#6f7fc4' });
   send('web_app_set_background_color', { color: '#6f7fc4' });
 
-  var waitTimer = setTimeout(function () {
-    document.body.dataset.avaiaMood = 'impatient';
-  }, 5000);
-
+  // Avaia flies to the right corner once the sign-in runs and home again
+  // when it went well. A flight waits for the one before it to land, and her
+  // face changes only after she lands.
+  var FLIGHT = 1200, LIFT = 300;
+  var body = document.body;
+  var landsAt = 0;
+  function untilLanded() { return Math.max(0, landsAt - Date.now()); }
+  // `after` holds a flight back at least that long: the first one must start
+  // after the page has been drawn, or there is nothing to fly from.
+  function fly(where, then, after) {
+    var delay = Math.max(untilLanded(), reduced ? 0 : after || 0);
+    landsAt = Date.now() + delay + (reduced ? 0 : FLIGHT);
+    setTimeout(function () {
+      if (!reduced) body.dataset.avaiaFlight = where === 'right' ? 'out' : 'home';
+      body.dataset.avaiaAt = where;
+      setTimeout(function () {
+        delete body.dataset.avaiaFlight;
+        if (then) then();
+      }, reduced ? 0 : FLIGHT);
+    }, delay);
+  }
+  function feel(mood) {
+    setTimeout(function () { body.dataset.avaiaMood = mood; }, untilLanded());
+  }
+  var waitTimer;
   function finishReaction(mood) {
     clearTimeout(waitTimer);
-    document.body.dataset.avaiaMood = mood;
+    feel(mood);
+  }
+  // Closing waits until the last face has been seen for a moment.
+  function closeSoon() {
+    setTimeout(close, untilLanded() + HOLD);
   }
 
   function show(list, count) {
@@ -64,7 +89,7 @@
     if (reduced) {
       root.classList.remove('playing');
       haptic('success');
-      setTimeout(close, HOLD);
+      closeSoon();
       return;
     }
     root.classList.add('playing');
@@ -77,7 +102,7 @@
         haptic(last ? 'success' : 'light');
         if (last) {
           root.classList.add('finished');
-          setTimeout(close, HOLD);
+          closeSoon();
         }
       }, offset * STEP + CHECK);
     });
@@ -107,7 +132,8 @@
     haptic('error');
   }
   function signedIn() {
-    finishReaction('happy');
+    clearTimeout(waitTimer);
+    fly('home', function () { body.dataset.avaiaMood = 'happy'; });
     if (approval.hidden) {
       play(result, 0);
     } else {
@@ -139,6 +165,8 @@
   // Until the host answers, the first stage spins; nothing is checked yet.
   root.classList.add('playing');
   show(result, 1);
+  fly('right', null, LIFT);
+  waitTimer = setTimeout(function () { feel('impatient'); }, 5000);
   var errors = 0;
   function poll() {
     window.fetch(PROGRESS + '?state=' + encodeURIComponent(state), {

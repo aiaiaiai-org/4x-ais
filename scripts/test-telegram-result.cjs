@@ -1,0 +1,134 @@
+// © 2026 aiaiaiai · aiaiaiai.org
+// SPDX-License-Identifier: Apache-2.0
+
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { test } = require('node:test');
+const vm = require('node:vm');
+
+const source = readFileSync(join(__dirname, '../src/telegram_result/page.js'), 'utf8');
+
+// A page with manual time: `advance(ms)` runs every timer and resolved fetch due by then.
+function page({ hash = '#state=' + 's'.repeat(32), answers = [], reduced = false } = {}) {
+  let now = 0;
+  let timers = [];
+  const events = [];
+  const microtasks = [];
+  const element = () => {
+    const classes = new Set();
+    return {
+      hidden: false,
+      textContent: '',
+      children: [],
+      classList: { add: (...names) => names.forEach((n) => classes.add(n)), remove: (n) => classes.delete(n) },
+      style: { setProperty() {} },
+      addEventListener() {},
+    };
+  };
+  const list = (n) => Object.assign(element(), { children: Array.from({ length: n }, element) });
+  const nodes = { stages: list(4), approval: Object.assign(list(4), { hidden: true }), note: element(), back: element() };
+  const body = { dataset: { progressOrigin: 'https://nilx.one', avaiaMood: 'neutral' } };
+  const log = [];
+  const record = () => log.push({ at: now, at_: body.dataset.avaiaAt, mood: body.dataset.avaiaMood });
+  const window = {
+    location: { hash, pathname: '/0x1/telegram/result', search: '?client_id=0x1' },
+    history: { state: null, replaceState() {} },
+    matchMedia: () => ({ matches: reduced }),
+    TelegramWebviewProxy: { postEvent: (type) => { events.push({ type, at: now }); record(); } },
+    fetch: () => {
+      const answer = answers.shift() || { stage: 'waiting' };
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(answer) });
+    },
+  };
+  const context = {
+    window,
+    document: { body, documentElement: element(), getElementById: (id) => nodes[id] || null },
+    URLSearchParams,
+    JSON,
+    Date: { now: () => now },
+    setTimeout: (fn, ms) => { const id = timers.length + 1; timers.push({ id, due: now + (ms || 0), fn }); return id; },
+    clearTimeout: (id) => { timers = timers.filter((t) => t.id !== id); },
+  };
+  context.window.setTimeout = context.setTimeout;
+  vm.runInNewContext(source, context);
+  return {
+    body,
+    events,
+    async advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        await new Promise((r) => setImmediate(r));
+        timers.sort((a, b) => a.due - b.due);
+        const next = timers[0];
+        if (!next || next.due > end) break;
+        timers.shift();
+        now = next.due;
+        next.fn();
+        record();
+      }
+      now = end;
+    },
+    closedAt() { const e = events.find((e) => e.type === 'web_app_close'); return e && e.at; },
+  };
+}
+
+test('Avaia flies to the right corner once the page has been drawn', async () => {
+  const p = page();
+  await p.advance(10);
+  assert.equal(p.body.dataset.avaiaAt, undefined, 'she lifts off only after the first paint');
+  await p.advance(300);
+  assert.equal(p.body.dataset.avaiaAt, 'right');
+  assert.equal(p.body.dataset.avaiaFlight, 'out');
+  await p.advance(1300);
+  assert.equal(p.body.dataset.avaiaFlight, undefined);
+  assert.equal(p.body.dataset.avaiaMood, 'neutral');
+});
+
+test('a quick success waits for her to land, flies home, then smiles and closes', async () => {
+  const p = page({ answers: [{ stage: 'signed_in' }] });
+  await p.advance(600);
+  // The answer came while she was still flying out: no smile, no return yet.
+  assert.equal(p.body.dataset.avaiaAt, 'right');
+  assert.equal(p.body.dataset.avaiaMood, 'neutral');
+  await p.advance(1000); // outbound landed at 1500, the flight home started
+  assert.equal(p.body.dataset.avaiaAt, 'home');
+  assert.equal(p.body.dataset.avaiaMood, 'neutral');
+  await p.advance(1200); // home at 2700
+  assert.equal(p.body.dataset.avaiaMood, 'happy');
+  assert.equal(p.closedAt(), undefined, 'the smile is seen before the Mini App closes');
+  await p.advance(2000);
+  assert.ok(p.closedAt() >= 2700 + 1400, String(p.closedAt()));
+});
+
+test('a refusal leaves her in the corner and saddens her only after she lands', async () => {
+  const p = page({ answers: [{ stage: 'declined' }] });
+  await p.advance(900);
+  assert.equal(p.body.dataset.avaiaMood, 'neutral');
+  await p.advance(700);
+  assert.equal(p.body.dataset.avaiaAt, 'right');
+  assert.equal(p.body.dataset.avaiaMood, 'sad');
+});
+
+test('waiting turns impatient after five seconds, in the corner', async () => {
+  const p = page();
+  await p.advance(4900);
+  assert.equal(p.body.dataset.avaiaMood, 'neutral');
+  await p.advance(200);
+  assert.equal(p.body.dataset.avaiaMood, 'impatient');
+  assert.equal(p.body.dataset.avaiaAt, 'right');
+});
+
+test('without a recorded state she never flies and is sad at once', async () => {
+  const p = page({ hash: '' });
+  await p.advance(10);
+  assert.equal(p.body.dataset.avaiaAt, undefined);
+  assert.equal(p.body.dataset.avaiaMood, 'sad');
+});
+
+test('with reduced motion she does not fly and her face changes at once', async () => {
+  const p = page({ reduced: true, answers: [{ stage: 'signed_in' }] });
+  await p.advance(10);
+  assert.equal(p.body.dataset.avaiaFlight, undefined);
+  assert.equal(p.body.dataset.avaiaMood, 'happy');
+});

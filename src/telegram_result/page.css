@@ -74,6 +74,28 @@ body {
   background: radial-gradient(circle at 35% 30%, #fff, #dfe3ea 55%, #aab1bf);
   box-shadow: 0 0 0 3px rgba(255, 214, 140, 0.7), 0 0 26px rgba(255, 200, 120, 0.6);
 }
+/* Avaia flies to the right corner while the sign-in runs and home again
+ * once it went well. `translate` moves her and `rotate` banks her into the
+ * flight, so the face's own transforms stay free. */
+.world-avaia {
+  translate: 0 0;
+  transition: translate 1200ms cubic-bezier(0.45, 0, 0.25, 1);
+}
+[data-avaia-at="right"] .world-avaia {
+  translate: calc(100vw - 6.25rem - env(safe-area-inset-right, 0px)) 0.5rem;
+}
+[data-avaia-flight="out"] .world-avaia { animation: avaia-bank-out 1200ms ease-in-out; }
+[data-avaia-flight="home"] .world-avaia { animation: avaia-bank-home 1200ms ease-in-out; }
+@keyframes avaia-bank-out {
+  0%, 100% { rotate: 0deg; }
+  35% { rotate: 14deg; }
+  70% { rotate: 6deg; }
+}
+@keyframes avaia-bank-home {
+  0%, 100% { rotate: 0deg; }
+  35% { rotate: -14deg; }
+  70% { rotate: -6deg; }
+}
 .world-avaia::before {
   content: ''; position: absolute; inset: 22% 10% 22% 16%; border-radius: 45%; background: #12162a;
 }
@@ -194,5 +216,7 @@ button {
   .world-blossom { width: 14rem; height: 11rem; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .stages, .stage, .after, .world-avaia span, .world-avaia::after { transition: none; }
+  .stages, .stage, .after, .world-avaia, .world-avaia span, .world-avaia::after { transition: none; }
+  .world-avaia { animation: none !important; }
+  [data-avaia-at="right"] .world-avaia { translate: 0 0; }
 }
