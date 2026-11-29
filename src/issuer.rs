@@ -111,11 +111,13 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/healthz", get(|| async { "ok\n" }))
         .route("/static/auth.css", get(stylesheet))
         .route("/static/credential-autofill.js", get(credential_autofill))
+        .route("/static/0x1-avaia.js", get(avaia_script))
         .route("/static/telegram.js", get(telegram_script))
         .route("/.well-known/openid-configuration", get(discovery))
         .route("/.well-known/jwks.json", get(jwks))
         .route("/authorize", get(authorize).post(submit))
         .route("/0x1", get(one_entry))
+        .route("/0x1/telegram/result", get(telegram_result))
         .route("/token", post(token))
         .route("/family/pass", post(crate::pass::issue))
         .route("/family/accounts", post(crate::family::put))
@@ -147,6 +149,32 @@ pub(crate) fn now() -> u64 {
         .unwrap_or_default()
 }
 
+/// Core sends only the client. The page reads how the sign-in went from
+/// Core's progress route, with the state Core put in the fragment.
+#[derive(Deserialize)]
+struct ResultQuery {
+    client_id: String,
+}
+
+async fn telegram_result(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ResultQuery>,
+) -> Response {
+    if !on_issuer_host(&state, &headers) || World::of(&query.client_id) != World::OneX {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(callback) = state
+        .config
+        .clients
+        .get(&query.client_id)
+        .and_then(|client| client.telegram_binding_redirect_uri.as_deref())
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    crate::telegram_result::callback_page(&origin_of(callback))
+}
+
 async fn telegram_script() -> Response {
     let mut response = page::TELEGRAM_FORM_SCRIPT.into_response();
     let headers = response.headers_mut();
@@ -168,7 +196,15 @@ async fn telegram_script() -> Response {
 // A fixed same-origin script for password-manager AutoFill; never interpolates
 // or reads a user's password on the server.
 async fn credential_autofill() -> Response {
-    let mut response = page::CREDENTIAL_AUTOFILL_SCRIPT.into_response();
+    local_script(page::CREDENTIAL_AUTOFILL_SCRIPT)
+}
+
+async fn avaia_script() -> Response {
+    local_script(include_str!("../static/0x1-avaia.js"))
+}
+
+fn local_script(script: &'static str) -> Response {
+    let mut response = script.into_response();
     let headers = response.headers_mut();
     headers.insert(
         CONTENT_TYPE,
@@ -393,14 +429,24 @@ async fn authorize(
         .and_then(|id| state.config.clients.get(id))
         .cloned()
     else {
-        return page::error_page(language, StatusCode::BAD_REQUEST, Message::UnknownClient);
+        return page::error_page(
+            language,
+            World::Ecosystem,
+            StatusCode::BAD_REQUEST,
+            Message::UnknownClient,
+        );
     };
     let Some(redirect_uri) = query
         .redirect_uri
         .clone()
         .filter(|uri| client.redirect_uris.iter().any(|allowed| allowed == uri))
     else {
-        return page::error_page(language, StatusCode::BAD_REQUEST, Message::UnknownClient);
+        return page::error_page(
+            language,
+            World::Ecosystem,
+            StatusCode::BAD_REQUEST,
+            Message::UnknownClient,
+        );
     };
     let client_state = query.state.clone().unwrap_or_default();
     let fail = |error: &str| redirect_error(&redirect_uri, error, &client_state);
@@ -466,6 +512,7 @@ async fn authorize(
     let Some(browser) = random_token(24) else {
         return page::error_page(
             language,
+            World::of(&client.client_id),
             StatusCode::SERVICE_UNAVAILABLE,
             Message::Unavailable,
         );
@@ -552,6 +599,15 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    fn error(&self, status: StatusCode, message: Message) -> Response {
+        page::error_page(
+            self.language,
+            World::of(&self.client.client_id),
+            status,
+            message,
+        )
+    }
+
     fn render(&self, status: StatusCode, message: Option<Message>, step: Step<'_>) -> Response {
         let issuer_host = self.state.config.issuer_host();
         let view = View {
@@ -675,10 +731,20 @@ async fn submit(
             })
         })
     else {
-        return page::error_page(language, StatusCode::BAD_REQUEST, Message::Expired);
+        return page::error_page(
+            language,
+            World::Ecosystem,
+            StatusCode::BAD_REQUEST,
+            Message::Expired,
+        );
     };
     let Some(client) = state.config.clients.get(&request.client_id).cloned() else {
-        return page::error_page(language, StatusCode::BAD_REQUEST, Message::UnknownClient);
+        return page::error_page(
+            language,
+            World::Ecosystem,
+            StatusCode::BAD_REQUEST,
+            Message::UnknownClient,
+        );
     };
     // Only a Telegram chat login carries initData, and only a plausible one:
     // the client rejects anything Telegram did not sign.
@@ -702,7 +768,7 @@ async fn submit(
         "choose" => choose(&ctx, &form).await,
         "sign_in" => sign_in(&ctx, &form).await,
         "register" => register(&ctx, &form).await,
-        _ => page::error_page(language, StatusCode::BAD_REQUEST, Message::Expired),
+        _ => ctx.error(StatusCode::BAD_REQUEST, Message::Expired),
     }
 }
 
@@ -736,13 +802,7 @@ async fn identify(ctx: &Ctx<'_>, form: &SubmitForm) -> Response {
             slug,
         );
     }
-    let unavailable = || {
-        page::error_page(
-            ctx.language,
-            StatusCode::SERVICE_UNAVAILABLE,
-            Message::Unavailable,
-        )
-    };
+    let unavailable = || ctx.error(StatusCode::SERVICE_UNAVAILABLE, Message::Unavailable);
     match ctx.client.skin {
         Skin::Cell => match ctx.state.store.find(&candidate).await {
             Ok(Some(identity)) => ctx.sign_in_as(&identity),
@@ -825,11 +885,7 @@ async fn choose(ctx: &Ctx<'_>, form: &SubmitForm) -> Response {
             '0',
             slug,
         ),
-        Err(_) => page::error_page(
-            ctx.language,
-            StatusCode::SERVICE_UNAVAILABLE,
-            Message::Unavailable,
-        ),
+        Err(_) => ctx.error(StatusCode::SERVICE_UNAVAILABLE, Message::Unavailable),
     }
 }
 
@@ -864,11 +920,7 @@ async fn sign_in(ctx: &Ctx<'_>, form: &SubmitForm) -> Response {
     let identity = match ctx.state.store.find(&pub_dress).await {
         Ok(value) => value,
         Err(_) => {
-            return page::error_page(
-                ctx.language,
-                StatusCode::SERVICE_UNAVAILABLE,
-                Message::Unavailable,
-            );
+            return ctx.error(StatusCode::SERVICE_UNAVAILABLE, Message::Unavailable);
         }
     };
     // The same Argon2 work whether or not the address exists.
@@ -903,7 +955,7 @@ async fn register(ctx: &Ctx<'_>, form: &SubmitForm) -> Response {
         })
         .and_then(|assignment| PubDress::from_str(&assignment.pub_dress).ok())
     else {
-        return page::error_page(ctx.language, StatusCode::BAD_REQUEST, Message::Expired);
+        return ctx.error(StatusCode::BAD_REQUEST, Message::Expired);
     };
     let retry = |status, message| ctx.register_step(&assigned, Some(message), status);
     if !ctx
@@ -934,11 +986,7 @@ async fn register(ctx: &Ctx<'_>, form: &SubmitForm) -> Response {
     };
     let engine = ctx.state.passwords.clone();
     let Ok(Some(hash)) = tokio::task::spawn_blocking(move || engine.hash(&normalized)).await else {
-        return page::error_page(
-            ctx.language,
-            StatusCode::SERVICE_UNAVAILABLE,
-            Message::Unavailable,
-        );
+        return ctx.error(StatusCode::SERVICE_UNAVAILABLE, Message::Unavailable);
     };
     let prefix_assigned = ctx.client.skin == Skin::Slug;
     match ctx
@@ -963,11 +1011,7 @@ async fn register(ctx: &Ctx<'_>, form: &SubmitForm) -> Response {
             },
             assigned.slug(),
         ),
-        Err(_) => page::error_page(
-            ctx.language,
-            StatusCode::SERVICE_UNAVAILABLE,
-            Message::Unavailable,
-        ),
+        Err(_) => ctx.error(StatusCode::SERVICE_UNAVAILABLE, Message::Unavailable),
     }
 }
 
