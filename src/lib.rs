@@ -18,6 +18,7 @@ pub mod relay;
 pub mod store;
 mod telegram_identity;
 mod telegram_purchase;
+mod telegram_result;
 
 pub use issuer::router;
 

@@ -117,6 +117,7 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/.well-known/jwks.json", get(jwks))
         .route("/authorize", get(authorize).post(submit))
         .route("/0x1", get(one_entry))
+        .route("/0x1/telegram/result", get(telegram_result))
         .route("/token", post(token))
         .route("/family/pass", post(crate::pass::issue))
         .route("/family/accounts", post(crate::family::put))
@@ -146,6 +147,31 @@ pub(crate) fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or_default()
+}
+
+#[derive(Deserialize)]
+struct ResultQuery {
+    client_id: String,
+    outcome: crate::telegram_result::Outcome,
+}
+
+async fn telegram_result(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ResultQuery>,
+) -> Response {
+    if !on_issuer_host(&state, &headers) || World::of(&query.client_id) != World::OneX {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(callback) = state
+        .config
+        .clients
+        .get(&query.client_id)
+        .and_then(|client| client.telegram_binding_redirect_uri.as_deref())
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    crate::telegram_result::callback_page(query.outcome, &origin_of(callback))
 }
 
 async fn telegram_script() -> Response {

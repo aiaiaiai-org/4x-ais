@@ -3,3 +3,7 @@
 © 2026 aiaiaiai · aiaiaiai.org
 
 This product includes software developed by aiaiaiai and contributors.
+
+The Telegram result page in src/telegram_result/ is adapted from nilx-one/core.
+Those files retain their Mozilla Public License 2.0 notices.
+https://mozilla.org/MPL/2.0/
