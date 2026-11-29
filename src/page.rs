@@ -191,6 +191,16 @@ pub fn render(view: &View<'_>, status: StatusCode, step: Step<'_>) -> Response {
     };
     let cell_entry = matches!(&step, Step::Identify { .. }) && view.skin == Skin::Cell;
     let credential_autofill = cell_entry || matches!(&step, Step::SignIn { .. });
+    // Reaching the password form confirms address resolution only.
+    let reaction = if !one {
+        ""
+    } else if !status.is_success() {
+        r#" data-avaia-mood="sad""#
+    } else if matches!(&step, Step::SignIn { .. } | Step::Register { .. }) {
+        r#" data-avaia-mood="happy""#
+    } else {
+        r#" data-avaia-mood="neutral""#
+    };
     let (heading, form) = match step {
         Step::Identify { prefix, slug } => {
             let field = match view.skin {
@@ -297,7 +307,7 @@ pub fn render(view: &View<'_>, status: StatusCode, step: Step<'_>) -> Response {
     };
     let body = format!(
         "<p class=\"surface-kicker\">{mark}aiaiaiai AIS × <span class=\"auth-product-name\">{product}</span></p>\
-         <h1>{heading}</h1>{subtitle}{notice}<form class=\"identity-form ecosystem-auth-form\" method=\"post\" action=\"/authorize\">\
+         <h1>{heading}</h1>{subtitle}{notice}<form class=\"identity-form ecosystem-auth-form\" method=\"post\" action=\"/authorize\"{reaction}>\
          {request}{form}</form>{origin}",
         product = escape(view.product),
     );
@@ -311,6 +321,7 @@ pub fn render(view: &View<'_>, status: StatusCode, step: Step<'_>) -> Response {
         Scripts {
             telegram: view.telegram,
             credential_autofill,
+            avaia: one,
         },
     )
 }
@@ -391,19 +402,29 @@ fn prefix_select(selected: char, prefixes: &[char], language: Language) -> Strin
     format!("<select name=\"prefix\" aria-label=\"{label}\">{options}</select>")
 }
 
-pub fn error_page(language: Language, status: StatusCode, message: Message) -> Response {
+pub fn error_page(
+    language: Language,
+    world: World,
+    status: StatusCode,
+    message: Message,
+) -> Response {
     let heading = if language == Language::Ukrainian {
         "Вхід"
     } else {
         "Sign in"
     };
+    let reaction = if world == World::OneX {
+        r#" data-avaia-mood="sad""#
+    } else {
+        ""
+    };
     let body = format!(
-        "<p class=\"surface-kicker\">aiaiaiai AIS</p><h1>{heading}</h1><p class=\"identity-error\" role=\"alert\">{}</p>",
+        "<p class=\"surface-kicker\">aiaiaiai AIS</p><h1>{heading}</h1><p class=\"identity-error\" role=\"alert\"{reaction}>{}</p>",
         message.text(language)
     );
     document(
         language,
-        World::Ecosystem,
+        world,
         status,
         heading,
         &body,
@@ -534,15 +555,21 @@ struct Scripts {
     telegram: bool,
     /// The same-origin password-manager AutoFill script of the sign-in step.
     credential_autofill: bool,
+    avaia: bool,
 }
 
 impl Scripts {
     fn tags(self) -> String {
         format!(
-            "{}{}",
+            "{}{}{}",
             if self.telegram { TELEGRAM_SCRIPTS } else { "" },
             if self.credential_autofill {
                 CREDENTIAL_SCRIPT_TAG
+            } else {
+                ""
+            },
+            if self.avaia {
+                r#"<script src="/static/0x1-avaia.js" defer></script>"#
             } else {
                 ""
             },
@@ -552,7 +579,7 @@ impl Scripts {
     fn policy(self) -> &'static str {
         if self.telegram {
             "script-src 'self' https://telegram.org; "
-        } else if self.credential_autofill {
+        } else if self.credential_autofill || self.avaia {
             "script-src 'self'; "
         } else {
             ""
@@ -617,8 +644,8 @@ fn document(
     // Browsers apply form-action to the redirect after the post, so the
     // client's own origin is an allowed destination.
     // A Telegram chat login also runs Telegram's Mini App SDK and the one
-    // script that copies its initData into the form; the sign-in step runs the
-    // same-origin AutoFill script; no other page has script.
+    // script that copies its initData into the form; 0x1 forms also run the
+    // local Avaia adapter. AutoFill is enabled separately.
     let script = scripts.policy();
     let csp = format!(
         "default-src 'none'; {script}style-src 'self'; font-src 'self'; form-action 'self' {redirect_origin}; \

@@ -686,7 +686,15 @@ async fn only_the_cell_sign_in_accepts_a_different_saved_address() {
     assert!(flow.page.contains("id=\"slug\" name=\"slug\""));
     assert!(flow.page.contains("autocomplete=\"current-password\""));
     assert!(flow.page.contains("autocomplete=\"username\""));
-    // Registration: bound to the server-assigned address, no script at all.
+    assert!(flow.page.contains(r#"data-avaia-mood="neutral""#));
+    let invalid = flow
+        .post(
+            &app,
+            &[("step", "identify"), ("prefix", "0"), ("slug", "!")],
+        )
+        .await;
+    assert!(invalid.body.contains(r#"data-avaia-mood="sad""#));
+    // Registration uses the 0x1 reaction adapter, with no credential AutoFill.
     let register = flow
         .post(
             &app,
@@ -696,8 +704,10 @@ async fn only_the_cell_sign_in_accepts_a_different_saved_address() {
     assert!(register.body.contains("autocomplete=\"new-password\""));
     assert!(register.body.contains(hidden_address), "{}", register.body);
     assert!(register.body.contains("autocomplete=\"username\" readonly"));
-    assert!(!register.body.contains("<script"), "{}", register.body);
-    assert!(!csp(&register).contains("script-src"), "{}", csp(&register));
+    assert!(register.body.contains("/static/0x1-avaia.js"));
+    assert!(register.body.contains(r#"data-avaia-mood="happy""#));
+    assert!(!register.body.contains("credential-autofill.js"));
+    assert!(csp(&register).contains("script-src 'self';"));
     register_cell(&app, "0", "analyst").await;
 
     // `cell` sign-in: the address itself is the editable username.
@@ -729,6 +739,8 @@ async fn only_the_cell_sign_in_accepts_a_different_saved_address() {
         slug.body
     );
     assert!(slug.body.contains("src=\"/static/credential-autofill.js\""));
+    assert!(!slug.body.contains("0x1-avaia.js"));
+    assert!(!slug.body.contains("data-avaia-mood"));
     assert!(!slug.body.contains("world-0x1-root"), "{}", slug.body);
 
     // Pages without a form stay script-free.
