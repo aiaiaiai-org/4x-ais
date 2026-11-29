@@ -96,6 +96,23 @@ CREATE TABLE IF NOT EXISTS family_links (
     UNIQUE (product, account)
 ) STRICT;
 
+-- Security events (RFC 8417) on their way to a client's events URI, written
+-- in the transaction of the change they report. A row leaves when the
+-- client accepted it, refused it as invalid, or it grew too old to apply.
+-- `token` is the signed event: it names only the client's pairwise subject.
+CREATE TABLE IF NOT EXISTS security_event_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id TEXT NOT NULL,
+    jti TEXT NOT NULL UNIQUE,
+    token TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    next_attempt_at INTEGER NOT NULL CHECK (next_attempt_at >= 0),
+    created_at INTEGER NOT NULL CHECK (created_at >= 0)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS security_event_outbox_due
+ON security_event_outbox (next_attempt_at);
+
 -- One verified Telegram account per person. A null account is a tombstone:
 -- delayed reports cannot restore an older link after a disconnect.
 CREATE TABLE IF NOT EXISTS telegram_links (
@@ -243,6 +260,28 @@ async fn ensure_priv_id(
     stored
         .try_into()
         .map_err(|_| sqlx::Error::Protocol("stored Bond priv_id is invalid".into()).into())
+}
+
+/// A signed security event for one client, to queue with a change.
+#[derive(Clone, Debug)]
+pub struct OutboxEvent {
+    pub client_id: String,
+    pub jti: String,
+    pub token: String,
+}
+
+/// A queued security event.
+#[derive(Clone, Debug)]
+pub struct QueuedEvent {
+    pub id: i64,
+    pub client_id: String,
+    pub token: String,
+    pub attempts: u32,
+    pub created_at: u64,
+}
+
+fn clock(now: u64) -> Result<i64, StoreError> {
+    i64::try_from(now).map_err(|_| sqlx::Error::Protocol("time out of range".into()).into())
 }
 
 #[derive(Clone)]
@@ -434,6 +473,115 @@ impl Store {
             }
             Err(error) => Err(error.into()),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pool_for_tests(&self) -> SqlitePool {
+        self.pool.clone()
+    }
+
+    /// The clients that were given a subject for this person, with it.
+    pub async fn issued_subjects_of(
+        &self,
+        subject: &[u8; 32],
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        Ok(sqlx::query_as(
+            "SELECT client_id, sub FROM issued_subjects WHERE subject = ? ORDER BY client_id",
+        )
+        .bind(subject.as_slice())
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Replaces the person's password hash and queues `events` for delivery,
+    /// in one transaction: a change is never kept without its events, nor an
+    /// event without its change. `expected_hash` is the hash the current
+    /// password was checked against, so a concurrent change wins once.
+    /// Answers whether the password changed.
+    pub async fn change_password(
+        &self,
+        subject: &[u8; 32],
+        expected_hash: &str,
+        new_hash: &str,
+        events: &[OutboxEvent],
+        now: u64,
+    ) -> Result<bool, StoreError> {
+        let now = clock(now)?;
+        let mut transaction = self.pool.begin().await?;
+        let changed = sqlx::query(
+            "UPDATE identities SET password_hash = ? WHERE subject = ? AND password_hash = ?",
+        )
+        .bind(new_hash)
+        .bind(subject.as_slice())
+        .bind(expected_hash)
+        .execute(&mut *transaction)
+        .await?
+        .rows_affected()
+            == 1;
+        if !changed {
+            return Ok(false);
+        }
+        for event in events {
+            sqlx::query(
+                "INSERT INTO security_event_outbox \
+                 (client_id, jti, token, next_attempt_at, created_at) VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(&event.client_id)
+            .bind(&event.jti)
+            .bind(&event.token)
+            .bind(now)
+            .bind(now)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok(true)
+    }
+
+    /// Events due for delivery, oldest first.
+    pub async fn due_events(&self, now: u64, limit: u32) -> Result<Vec<QueuedEvent>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, client_id, token, attempts, created_at FROM security_event_outbox \
+             WHERE next_attempt_at <= ? ORDER BY next_attempt_at, id LIMIT ?",
+        )
+        .bind(clock(now)?)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(QueuedEvent {
+                    id: row.try_get("id")?,
+                    client_id: row.try_get("client_id")?,
+                    token: row.try_get("token")?,
+                    attempts: u32::try_from(row.try_get::<i64, _>("attempts")?).unwrap_or(u32::MAX),
+                    created_at: u64::try_from(row.try_get::<i64, _>("created_at")?)
+                        .unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    /// The event left the outbox: delivered, refused, or too old.
+    pub async fn forget_event(&self, id: i64) -> Result<(), StoreError> {
+        sqlx::query("DELETE FROM security_event_outbox WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Tries the event again at `next_attempt_at`.
+    pub async fn retry_event(&self, id: i64, next_attempt_at: u64) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE security_event_outbox SET attempts = attempts + 1, next_attempt_at = ? \
+             WHERE id = ?",
+        )
+        .bind(clock(next_attempt_at)?)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Remembers the pairwise subject a client was given for a person.

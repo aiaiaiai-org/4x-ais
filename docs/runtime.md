@@ -125,11 +125,53 @@ Do not assume a recovery copy exists without verifying it.
   `"ais": ["pass.issue"]` may ask `POST /family/pass` for person passes;
   `accounts.put` and `link.read` open `POST /family/accounts` and
   `POST /family/link` (the family link). No client may be named `ais`.
+- **`events_uri`** (optional, a normalized https URL) is where AIS delivers
+  security events about the client's people. A client without one is not
+  told. See "Security events" below.
 - **The repository's client registry lives in `deploy/prepare-runtime-env.sh`.**
   Adding a product is a reviewed edit of that file. Keep the live Railway
   `AIS_CLIENTS` variable aligned with the reviewed registry; a source edit
   alone does not update that variable. The test `host_env_tests.rs` runs the
   script and feeds what it writes to the service's configuration parser.
+
+## Password change
+
+`GET /password?client_id=…&pub_dress=…` shows the form, and `POST /password`
+handles it. Both query parameters are optional; `client_id` only chooses the
+product name and world on the page. A product's "not you?" after a noticed
+sign-in attempt links here. The person proves the current password, which
+counts against the same limits as sign-in, and chooses a new one under the
+same policy, not the current one. In one transaction AIS stores the new hash
+and queues a password-change event for every client that was given a subject
+for the person and registered an `events_uri`. That client then ends every
+session of the person.
+
+## Security events
+
+Each event is a Security Event Token (RFC 8417). It is a compact JWT with
+`typ` `secevent+jwt`, signed EdDSA with `AIS_SIGNING_KEY`, the same key as
+every `id_token`. The client verifies it against `/.well-known/jwks.json`, so
+**no shared secret exists**. Its claims are `iss`, `aud` (the client id),
+`iat`, `jti`, `sub` (the client's pairwise subject) and `events`, which holds
+exactly one type:
+
+| Type | Meaning |
+| --- | --- |
+| `https://aiaiaiai.org/secevent/password-changed` | The person changed the password. |
+
+The event is written to `security_event_outbox` with the change. It is
+delivered by `POST` to `events_uri` with `Content-Type: application/secevent+jwt`,
+redirects not followed, ten seconds per attempt:
+
+- a 2xx answer removes it;
+- `400` removes it as refused, logged;
+- anything else, or no answer, retries after 30 s, doubling, at most hourly,
+  for six days. Clients accept an event for seven.
+
+A pass runs every fifteen seconds and right after a change. Delivery is at
+least once; the client acts once per `jti`. The 0x1 client is
+`nilx-one/core` `PublicInfoService::receive_security_event`, served by the
+0x1 host at `/api/v1/ais/events`.
 
 ## What the service does not do yet
 
@@ -137,7 +179,8 @@ Do not assume a recovery copy exists without verifying it.
 - provider sign-in (Telegram, Discord, GitHub) and connected accounts;
 - an issuer session across products: every product sign-in asks for the
   password, which a password manager fills;
-- the change-event outbox;
+- the change-event outbox for renames, prefix changes and deletion (password
+  changes have one, above);
 - `resolve` by provider evidence, subject translation for events and
   `identity.providers` (`hub.v1`).
 

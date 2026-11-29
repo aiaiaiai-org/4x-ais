@@ -28,6 +28,8 @@ pub(crate) const TELEGRAM_CALLBACK: &str = "https://nilx.one/api/v1/telegram/log
 const PRISM_CALLBACK: &str = "https://prism.aiaiaiai.org/auth/callback";
 const OPEN_CALLBACK: &str = "https://open.example/auth/callback";
 const SECRET: &str = "a-client-secret-of-thirty-two-bytes!";
+/// Never resolves (RFC 2606), so no test reaches a real product.
+const EVENTS_URI: &str = "https://0x1.invalid/api/v1/ais/events";
 const PASSWORD: &str = "correct horse battery";
 const VERIFIER: &str = "a-pkce-verifier-that-is-long-enough-for-rfc-7636";
 
@@ -56,6 +58,10 @@ async fn app() -> Router {
 }
 
 fn app_with_store(store: Store) -> Router {
+    router(test_config(), store)
+}
+
+fn test_config() -> Config {
     let clients = serde_json::json!([
         { "client_id": "nilx-one", "name": "0x1", "skin": "cell", "redirect_uris": [ONE_CALLBACK],
           "secret_sha256": hex_sha256(SECRET), "pub_dress": true,
@@ -63,6 +69,7 @@ fn app_with_store(store: Store) -> Router {
         // 0x1 as in production, plus test-only product grants.
         { "client_id": "0x1", "name": "0x1", "skin": "cell", "redirect_uris": [ONE_CALLBACK, TELEGRAM_CALLBACK],
           "pub_dress": true, "telegram_binding_redirect_uri": TELEGRAM_CALLBACK,
+          "events_uri": EVENTS_URI,
           "product": { "keys": [{ "kid": "o1", "x": public_key(ONE_KEY) }],
                        "tokens": { "prism-hub": ["telegram.link.put", "bond.profile.read", "bond.profile.write"], "ais": ["telegram.identity.resolve"] } } },
         { "client_id": "prism", "name": "Prism", "skin": "slug", "redirect_uris": [PRISM_CALLBACK],
@@ -82,7 +89,7 @@ fn app_with_store(store: Store) -> Router {
                        "tokens": { "0xda-market": ["hub.relay"], "ais": ["pass.issue", "accounts.put", "link.read", "telegram.link.put", "telegram.special.purchase", "bond.profile.read", "bond.profile.write"] }, "relay": true } },
     ])
     .to_string();
-    let config = Config::from_lookup(move |key| {
+    Config::from_lookup(move |key| {
         Some(match key {
             "AIS_ISSUER" => ISSUER.to_owned(),
             "AIS_SIGNING_KEY" => {
@@ -94,8 +101,7 @@ fn app_with_store(store: Store) -> Router {
             _ => return None,
         })
     })
-    .expect("test configuration");
-    router(config, store)
+    .expect("test configuration")
 }
 
 struct Reply {
@@ -2770,4 +2776,187 @@ async fn telegram_result_only_reads_the_registered_0x1_callback_origin() {
     assert!(csp.contains("connect-src https://nilx.one;"));
     let other = send(&app, get(&uri.replace("client_id=0x1", "client_id=prism"))).await;
     assert_eq!(other.status, StatusCode::NOT_FOUND);
+}
+
+fn post_password(fields: &[(&str, &str)]) -> Request<Body> {
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(fields)
+        .finish();
+    Request::post("/password")
+        .header(header::HOST, HOST_NAME)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_password_change_tells_every_product_that_knows_the_person() {
+    use nilxone_identity::aiaiaiai_sign_in::verify_security_event;
+    let store = Store::connect("sqlite::memory:").await.expect("store");
+    let app = app_with_store(store.clone());
+    let (flow, reply) = register_cell_for(&app, "0x1", "0", "sky").await;
+    let one_sub = flow.verified(&app, &reply).await.expect("verified").subject;
+    // Prism knows the person too, but registered no events URI.
+    let prism = open(&app, "prism", PRISM_CALLBACK, None).await;
+    prism
+        .post(&app, &[("step", "identify"), ("slug", "sky")])
+        .await;
+    let signed_in = prism
+        .post(
+            &app,
+            &[
+                ("step", "sign_in"),
+                ("pub_dress", "0x0sky"),
+                ("password", PASSWORD),
+            ],
+        )
+        .await;
+    prism.verified(&app, &signed_in).await.unwrap();
+
+    // The page a product links "not you?" to.
+    let page = send(&app, get("/password?client_id=0x1&pub_dress=0x0sky")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("action=\"/password\""), "{}", page.body);
+    assert!(page.body.contains("value=\"0x0sky\""));
+    assert!(
+        page.body
+            .contains("aiaiaiai AIS × <span class=\"auth-product-name\">0x1")
+    );
+
+    let new = "a brand new passphrase";
+    let attempt = |current: &'static str, next: &'static str, again: &'static str| {
+        post_password(&[
+            ("client_id", "0x1"),
+            ("pub_dress", "0x0sky"),
+            ("password", current),
+            ("new_password", next),
+            ("new_password_confirm", again),
+        ])
+    };
+    let wrong = send(&app, attempt("not the password", new, new)).await;
+    assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+    let differ = send(&app, attempt(PASSWORD, new, "something else")).await;
+    assert_eq!(differ.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let same = send(&app, attempt(PASSWORD, PASSWORD, PASSWORD)).await;
+    assert_eq!(same.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        store
+            .due_events(unix_now() + 1, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let changed = send(&app, attempt(PASSWORD, new, new)).await;
+    assert_eq!(changed.status, StatusCode::OK, "{}", changed.body);
+    // The old password no longer works; the new one does.
+    let again = send(
+        &app,
+        attempt(PASSWORD, "yet another passphrase", "yet another passphrase"),
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::UNAUTHORIZED);
+
+    // One event, for 0x1 only, that 0x1's own verifier accepts. Delivery to
+    // the unreachable test URI only reschedules it.
+    let events = store.due_events(unix_now() + 10_000, 10).await.unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].client_id, "0x1");
+    let jwks: JsonWebKeySet =
+        serde_json::from_str(&send(&app, get("/.well-known/jwks.json")).await.body).unwrap();
+    let event = verify_security_event(&events[0].token, &jwks, ISSUER, "0x1", unix_now())
+        .expect("0x1 verifies the event");
+    assert_eq!(event.subject, one_sub);
+    assert_eq!(format!("{:?}", event.kind), "PasswordChanged");
+    // Another client cannot take it as its own.
+    assert!(verify_security_event(&events[0].token, &jwks, ISSUER, "prism", unix_now()).is_err());
+}
+
+#[tokio::test]
+async fn the_outbox_retries_until_the_product_accepts() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = hits.clone();
+    let receiver = Router::new().route(
+        "/events",
+        axum::routing::post(move |headers: HeaderMap, body: String| {
+            let seen = seen.clone();
+            async move {
+                assert_eq!(
+                    headers.get(header::CONTENT_TYPE).unwrap(),
+                    "application/secevent+jwt"
+                );
+                assert_eq!(body.split('.').count(), 3);
+                // The first delivery fails as a product that is down would.
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::ACCEPTED
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, receiver).await.unwrap() });
+
+    let mut config = test_config();
+    config.clients.get_mut("0x1").unwrap().events_uri =
+        Some(Url::parse(&format!("http://{address}/events")).unwrap());
+    let store = Store::connect("sqlite::memory:").await.expect("store");
+    let now = unix_now();
+    let events = crate::security_events::password_changed(
+        &config,
+        &[
+            ("0x1".into(), "pairwise".into()),
+            ("prism".into(), "other".into()),
+        ],
+        now,
+    )
+    .unwrap();
+    assert_eq!(events.len(), 1, "prism registered no events URI");
+    let subject = [5_u8; 32];
+    sqlx::query(
+        "INSERT INTO identities (subject, pub_dress, label, prefix_assigned, password_hash, created_at) \
+         VALUES (?, '0x0sky', '0x0sky', 0, 'old', 0)",
+    )
+    .bind(subject.as_slice())
+    .execute(&store.pool_for_tests())
+    .await
+    .unwrap();
+    assert!(
+        store
+            .change_password(&subject, "old", "new", &events, now)
+            .await
+            .unwrap()
+    );
+    // A concurrent change already moved the hash: nothing more is queued.
+    assert!(
+        !store
+            .change_password(&subject, "old", "newer", &events, now)
+            .await
+            .unwrap()
+    );
+
+    let sender = crate::security_events::EventSender::new(Arc::new(config), store.clone());
+    sender.deliver_due(now).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let waiting = store.due_events(now + 3_600, 10).await.unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].attempts, 1);
+    // Not due yet: nothing is sent.
+    sender.deliver_due(now + 1).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    sender.deliver_due(now + 30).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert!(
+        store
+            .due_events(now + 1_000_000, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

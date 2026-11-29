@@ -51,6 +51,7 @@ pub enum Message {
     Taken,
     NoFreePrefix,
     ChoosePrefix,
+    SamePassword,
 }
 
 impl Message {
@@ -91,6 +92,8 @@ impl Message {
             (Self::NoFreePrefix, Uk) => "Це ім'я вже недоступне. Оберіть інше.",
             (Self::ChoosePrefix, En) => "More than one account uses this name. Choose yours.",
             (Self::ChoosePrefix, Uk) => "Цим ім'ям користується кілька акаунтів. Оберіть свій.",
+            (Self::SamePassword, En) => "Choose a new password, not the current one.",
+            (Self::SamePassword, Uk) => "Оберіть новий пароль, а не поточний.",
         }
     }
 }
@@ -422,6 +425,104 @@ pub fn error_page(
         "<p class=\"surface-kicker\">aiaiaiai AIS</p><h1>{heading}</h1><p class=\"identity-error\" role=\"alert\"{reaction}>{}</p>",
         message.text(language)
     );
+    document(
+        language,
+        world,
+        status,
+        heading,
+        &body,
+        "",
+        Scripts::default(),
+    )
+}
+
+/// What the password change page shows.
+pub enum PasswordStep<'a> {
+    /// The form, with the address it was opened or posted with.
+    Form { pub_dress: &'a str },
+    /// The password changed; every product was told to sign the person out.
+    Changed,
+}
+
+/// The password change page (`/password`). The person proves the current
+/// password and chooses a new one; AIS then tells every product that knows
+/// them, which ends their sessions there.
+pub fn password_page(
+    language: Language,
+    world: World,
+    product: Option<&str>,
+    client_id: Option<&str>,
+    status: StatusCode,
+    message: Option<Message>,
+    step: PasswordStep<'_>,
+) -> Response {
+    let uk = language == Language::Ukrainian;
+    let t = |en: &'static str, ukr: &'static str| if uk { ukr } else { en };
+    let one = world == World::OneX;
+    let (user_icon, lock_icon, enter_icon, mark) = if one {
+        (ICON_USER, ICON_LOCK, ICON_ENTER, ICON_MARK)
+    } else {
+        ("", "", "", "")
+    };
+    let heading = t("Change the password", "Зміна пароля");
+    let kicker = match product {
+        Some(product) => format!(
+            "<p class=\"surface-kicker\">{mark}aiaiaiai AIS × <span class=\"auth-product-name\">{}</span></p>",
+            escape(product)
+        ),
+        None => "<p class=\"surface-kicker\">aiaiaiai AIS</p>".to_owned(),
+    };
+    let notice = message
+        .map(|message| {
+            format!(
+                "<p class=\"identity-error\" role=\"alert\">{}</p>",
+                message.text(language)
+            )
+        })
+        .unwrap_or_default();
+    let content = match step {
+        PasswordStep::Form { pub_dress } => format!(
+            "<p class=\"identity-status\">{why}</p>{notice}\
+             <form class=\"identity-form ecosystem-auth-form\" method=\"post\" action=\"/password\">\
+             <input type=\"hidden\" name=\"client_id\" value=\"{client}\">\
+             <label for=\"pub_dress\">pub_dress</label>\
+             <div class=\"address-field\">{user_icon}<input id=\"pub_dress\" name=\"pub_dress\" value=\"{address}\" \
+             autocomplete=\"username\" autocapitalize=\"none\" spellcheck=\"false\" required></div>\
+             <label for=\"password\">{current}</label>\
+             <div class=\"password-field\">{lock_icon}<input id=\"password\" name=\"password\" type=\"password\" \
+             autocomplete=\"current-password\" required></div>\
+             <label for=\"new_password\">{new}</label>\
+             <div class=\"password-field\">{lock_icon}<input id=\"new_password\" name=\"new_password\" type=\"password\" \
+             autocomplete=\"new-password\" minlength=\"8\" maxlength=\"128\" required></div>\
+             <label for=\"new_password_confirm\">{confirm}</label>\
+             <div class=\"password-field\">{lock_icon}<input id=\"new_password_confirm\" name=\"new_password_confirm\" \
+             type=\"password\" autocomplete=\"new-password\" minlength=\"8\" maxlength=\"128\" required></div>\
+             <button type=\"submit\">{enter_icon}{submit}</button></form>",
+            why = t(
+                "Changing the password signs you out on every device, in every product. Sign in again with the new one.",
+                "Зміна пароля завершить вхід на всіх пристроях у всіх продуктах. Увійдіть знову з новим паролем."
+            ),
+            client = escape(client_id.unwrap_or("")),
+            address = escape(pub_dress),
+            current = t("Current password", "Поточний пароль"),
+            new = t("New password", "Новий пароль"),
+            confirm = t("Repeat the new password", "Повторіть новий пароль"),
+            submit = t("Change the password", "Змінити пароль"),
+        ),
+        PasswordStep::Changed => format!(
+            "<p class=\"identity-status\" role=\"status\">{}</p>",
+            t(
+                "The password is changed. Every device is being signed out; sign in again with the new password.",
+                "Пароль змінено. Усі пристрої виходять з акаунта; увійдіть знову з новим паролем."
+            )
+        ),
+    };
+    let reaction = if one && !status.is_success() {
+        r#" data-avaia-mood="sad""#
+    } else {
+        ""
+    };
+    let body = format!("{kicker}<h1{reaction}>{heading}</h1>{content}");
     document(
         language,
         world,
