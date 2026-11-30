@@ -1635,6 +1635,17 @@ async fn change_password(
         }
         Err(_) => return unavailable(),
     }
+    // A code issued before the change would still open a session after it:
+    // every pending code for this person is dropped with the old password.
+    {
+        let mut codes = state.codes.lock().expect("code store lock poisoned");
+        codes.retain(|_, pending| {
+            pending.subject
+                != state
+                    .keys
+                    .pairwise_subject(&pending.client_id, &identity.subject)
+        });
+    }
     let sender = state.events.clone();
     tokio::spawn(async move { sender.deliver_due(now).await });
     page::password_page(

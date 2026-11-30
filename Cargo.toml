@@ -37,7 +37,7 @@ h3o = { version = "0.11", default-features = false }
 
 [dev-dependencies]
 # The 0x1 client's own verifier, so tests prove the token contract it relies on.
-nilxone-identity = { git = "https://github.com/nilx-one/core", rev = "2b496b03a0ba662bc1bee27b5d56984a4bc0176a" }
+nilxone-identity = { git = "https://github.com/nilx-one/core", rev = "8ee2f6e46e76d839c3b80e5fe75ee44f35001828" }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 

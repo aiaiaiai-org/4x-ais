@@ -2960,3 +2960,27 @@ async fn the_outbox_retries_until_the_product_accepts() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn a_password_change_drops_codes_issued_before_it() {
+    let app = app().await;
+    let (flow, reply) = register_cell_for(&app, "0x1", "0", "sky").await;
+    let new = "a brand new passphrase";
+    let changed = send(
+        &app,
+        post_password(&[
+            ("client_id", "0x1"),
+            ("pub_dress", "0x0sky"),
+            ("password", PASSWORD),
+            ("new_password", new),
+            ("new_password_confirm", new),
+        ]),
+    )
+    .await;
+    assert_eq!(changed.status, StatusCode::OK, "{}", changed.body);
+    // The code from the sign-in before the change no longer buys a token.
+    let code = query(&location(&reply.headers), "code").expect("code");
+    let refused = flow.exchange(&app, &code).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(refused.body.contains("invalid_grant"), "{}", refused.body);
+}
