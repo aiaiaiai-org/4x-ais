@@ -408,6 +408,171 @@ async fn resume_locks_only_the_address_remembered_by_ais() {
     assert_eq!(verified.pub_dress.as_deref(), Some(address));
 }
 
+fn provider_test_config() -> Config {
+    let mut config = test_config();
+    config.provider_clients = crate::issuer::provider::ProviderClients::from_lookup(&|key| {
+        Some(match key {
+            "AIS_TELEGRAM_OAUTH_CLIENT_ID" | "AIS_DISCORD_OAUTH_CLIENT_ID" => "42".to_owned(),
+            "AIS_TELEGRAM_OAUTH_CLIENT_SECRET" | "AIS_DISCORD_OAUTH_CLIENT_SECRET" => {
+                "test-provider-secret".to_owned()
+            }
+            _ => return None,
+        })
+    })
+    .unwrap();
+    config
+}
+
+#[tokio::test]
+async fn upstream_callbacks_bind_the_selected_provider_and_browser_and_are_single_use() {
+    let config = provider_test_config();
+    let app = router(config, Store::connect("sqlite::memory:").await.unwrap());
+
+    for (provider, host, wrong_provider) in [
+        ("telegram", "oauth.telegram.org", "discord"),
+        ("discord", "discord.com", "telegram"),
+    ] {
+        let mut url = Url::parse(&format!("{ISSUER}/0x1")).unwrap();
+        url.query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("redirect_uri", ONE_CALLBACK)
+            .append_pair("scope", "openid pub_dress")
+            .append_pair("state", "product-state")
+            .append_pair("nonce", "product-nonce")
+            .append_pair("code_challenge", &code_challenge(VERIFIER))
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("provider", provider);
+        let started = send(&app, get(&format!("/0x1?{}", url.query().unwrap()))).await;
+        assert_eq!(started.status, StatusCode::SEE_OTHER);
+        let upstream = Url::parse(started.headers[header::LOCATION].to_str().unwrap()).unwrap();
+        assert_eq!(upstream.host_str(), Some(host));
+        assert_eq!(
+            query(&upstream, "redirect_uri").unwrap(),
+            format!("{ISSUER}/0x1/provider/{provider}/callback"),
+        );
+        let upstream_state = query(&upstream, "state").unwrap();
+        assert_ne!(upstream_state, "product-state");
+        assert_eq!(
+            query(&upstream, "code_challenge_method").as_deref(),
+            (provider == "telegram").then_some("S256")
+        );
+        let authz = set_cookie(&started.headers, "__Host-ais_authz").unwrap();
+        let path =
+            format!("/0x1/provider/{provider}/callback?state={upstream_state}&error=access_denied");
+        let wrong = format!(
+            "/0x1/provider/{wrong_provider}/callback?state={upstream_state}&error=access_denied"
+        );
+        assert_eq!(send(&app, get(&path)).await.status, StatusCode::BAD_REQUEST);
+        for (callback, expected) in [
+            (&wrong, StatusCode::BAD_REQUEST),
+            (&path, StatusCode::SEE_OTHER),
+            (&path, StatusCode::BAD_REQUEST),
+        ] {
+            let mut req = get(callback);
+            req.headers_mut()
+                .insert(header::COOKIE, authz.parse().unwrap());
+            let reply = send(&app, req).await;
+            assert_eq!(reply.status, expected);
+            if expected == StatusCode::SEE_OTHER {
+                let back = Url::parse(reply.headers[header::LOCATION].to_str().unwrap()).unwrap();
+                assert_eq!(query(&back, "state").as_deref(), Some("product-state"));
+                assert_eq!(query(&back, "error").as_deref(), Some("access_denied"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn verified_provider_registration_and_later_sign_in_share_the_same_0x1_subject() {
+    let store = Store::connect("sqlite::memory:").await.unwrap();
+    let app = crate::issuer::router_for_provider_test(provider_test_config(), store.clone());
+
+    for (provider, account) in [
+        ("telegram", crate::store::ProviderAccount::Telegram(73)),
+        (
+            "discord",
+            crate::store::ProviderAccount::Discord("73".to_owned()),
+        ),
+    ] {
+        let mut first_subject = None;
+        for first_time in [true, false] {
+            let nonce = format!("nonce-{provider}-{first_time}");
+            let mut url = Url::parse(&format!("{ISSUER}/0x1")).unwrap();
+            url.query_pairs_mut()
+                .append_pair("response_type", "code")
+                .append_pair("redirect_uri", ONE_CALLBACK)
+                .append_pair("scope", "openid pub_dress")
+                .append_pair("state", "the-state")
+                .append_pair("nonce", &nonce)
+                .append_pair("code_challenge", &code_challenge(VERIFIER))
+                .append_pair("code_challenge_method", "S256")
+                .append_pair("provider", provider);
+            let started = send(&app, get(&format!("/0x1?{}", url.query().unwrap()))).await;
+            let upstream = Url::parse(started.headers[header::LOCATION].to_str().unwrap()).unwrap();
+            let state = query(&upstream, "state").unwrap();
+            let path = format!(
+                "/0x1/provider/{provider}/callback?state={state}&code=verified-provider-code"
+            );
+            let mut req = get(&path);
+            let cookie = set_cookie(&started.headers, "__Host-ais_authz").unwrap();
+            req.headers_mut()
+                .insert(header::COOKIE, cookie.parse().unwrap());
+            let reply = send(&app, req).await;
+            let mut flow = Flow {
+                client_id: "0x1",
+                callback: ONE_CALLBACK,
+                nonce,
+                request: String::new(),
+                cookie,
+                page: String::new(),
+            };
+            let reply = if first_time {
+                assert_eq!(reply.status, StatusCode::OK);
+                assert!(reply.body.contains("autocomplete=\"new-password\""));
+                assert_eq!(hidden(&reply.body, "step"), "register");
+                assert!(
+                    store
+                        .identity_for_provider(&account)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                flow.request = hidden(&reply.body, "request");
+                flow.post(
+                    &app,
+                    &[
+                        ("step", "register"),
+                        ("assignment", &hidden(&reply.body, "assignment")),
+                        ("password", PASSWORD),
+                        ("password_confirm", PASSWORD),
+                    ],
+                )
+                .await
+            } else {
+                reply
+            };
+            let verified = flow
+                .verified(&app, &reply)
+                .await
+                .expect("Core accepts the provider sign-in");
+            let identity = store
+                .identity_for_provider(&account)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                verified.pub_dress.as_deref(),
+                Some(identity.pub_dress.as_str())
+            );
+            if let Some(subject) = &first_subject {
+                assert_eq!(subject, &verified.subject);
+            } else {
+                first_subject = Some(verified.subject);
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn product_scoped_0x1_entry_keeps_oidc_verification_and_subject_isolation() {
     let app = app().await;

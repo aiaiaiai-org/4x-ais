@@ -120,6 +120,11 @@ CREATE TABLE IF NOT EXISTS telegram_links (
     telegram_id INTEGER UNIQUE CHECK (telegram_id > 0),
     revision INTEGER NOT NULL CHECK (revision > 0)
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS discord_links (
+    subject BLOB PRIMARY KEY NOT NULL REFERENCES identities(subject),
+    discord_id TEXT NOT NULL UNIQUE
+) STRICT;
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -135,6 +140,13 @@ pub struct Identity {
     pub subject: [u8; 32],
     pub pub_dress: String,
     pub password_hash: String,
+}
+
+/// Provider account IDs are taken only from a verified provider response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProviderAccount {
+    Telegram(i64),
+    Discord(String),
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -443,11 +455,62 @@ impl Store {
         password_hash: &str,
         now: u64,
     ) -> Result<Registration, StoreError> {
+        self.register_identity(pub_dress, prefix_assigned, password_hash, now, None)
+            .await
+    }
+
+    pub(crate) async fn register_provider(
+        &self,
+        pub_dress: &PubDress,
+        password_hash: &str,
+        now: u64,
+        provider: &ProviderAccount,
+    ) -> Result<Registration, StoreError> {
+        self.register_identity(pub_dress, true, password_hash, now, Some(provider))
+            .await
+    }
+
+    pub(crate) async fn identity_for_provider(
+        &self,
+        provider: &ProviderAccount,
+    ) -> Result<Option<Identity>, StoreError> {
+        let row = match provider {
+            ProviderAccount::Telegram(id) => {
+                sqlx::query(
+                    "SELECT identities.subject, pub_dress, password_hash FROM identities \
+                 JOIN telegram_links USING (subject) WHERE telegram_id = ?",
+                )
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?
+            }
+            ProviderAccount::Discord(id) => {
+                sqlx::query(
+                    "SELECT identities.subject, pub_dress, password_hash FROM identities \
+                 JOIN discord_links USING (subject) WHERE discord_id = ?",
+                )
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?
+            }
+        };
+        Ok(row.map(identity))
+    }
+
+    async fn register_identity(
+        &self,
+        pub_dress: &PubDress,
+        prefix_assigned: bool,
+        password_hash: &str,
+        now: u64,
+        provider: Option<&ProviderAccount>,
+    ) -> Result<Registration, StoreError> {
         let Ok(label) = PubDressLabel::stem(pub_dress) else {
             return Ok(Registration::Unrepresentable);
         };
         let subject = crate::crypto::random_bytes::<32>().ok_or(StoreError::Entropy)?;
         let created_at = i64::try_from(now).unwrap_or(i64::MAX);
+        let mut tx = self.pool.begin().await?;
         let result = sqlx::query(
             "INSERT INTO identities (subject, pub_dress, label, prefix_assigned, password_hash, created_at) \
              VALUES (?, ?, ?, ?, ?, ?)",
@@ -458,21 +521,49 @@ impl Store {
         .bind(i64::from(prefix_assigned))
         .bind(password_hash)
         .bind(created_at)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await;
         match result {
-            Ok(_) => Ok(Registration::Registered(Identity {
-                subject,
-                pub_dress: pub_dress.as_str().to_owned(),
-                password_hash: password_hash.to_owned(),
-            })),
+            Ok(_) => {}
             // The unique constraints are the collision boundary: a check
             // before the insert can always lose a race.
             Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-                Ok(Registration::Taken)
+                return Ok(Registration::Taken);
             }
-            Err(error) => Err(error.into()),
+            Err(error) => return Err(error.into()),
         }
+        let link = match provider {
+            Some(ProviderAccount::Telegram(id)) => Some(
+                sqlx::query(
+                    "INSERT INTO telegram_links (subject, telegram_id, revision) VALUES (?, ?, 1)",
+                )
+                .bind(subject.as_slice())
+                .bind(id)
+                .execute(&mut *tx)
+                .await,
+            ),
+            Some(ProviderAccount::Discord(id)) => Some(
+                sqlx::query("INSERT INTO discord_links (subject, discord_id) VALUES (?, ?)")
+                    .bind(subject.as_slice())
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await,
+            ),
+            None => None,
+        };
+        match link {
+            Some(Err(sqlx::Error::Database(error))) if error.is_unique_violation() => {
+                return Ok(Registration::Taken);
+            }
+            Some(Err(error)) => return Err(error.into()),
+            _ => {}
+        }
+        tx.commit().await?;
+        Ok(Registration::Registered(Identity {
+            subject,
+            pub_dress: pub_dress.as_str().to_owned(),
+            password_hash: password_hash.to_owned(),
+        }))
     }
 
     #[cfg(test)]
