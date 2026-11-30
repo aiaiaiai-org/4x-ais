@@ -15,6 +15,7 @@ pub mod pass;
 pub mod password;
 pub mod product_token;
 pub mod relay;
+pub mod security_events;
 pub mod store;
 mod telegram_identity;
 mod telegram_purchase;

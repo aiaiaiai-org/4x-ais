@@ -19,6 +19,11 @@ async fn main() {
         .await
         .unwrap_or_else(|error| panic!("{error}"));
     let bind = config.bind;
+    // Security events wait in the outbox until their client accepts them.
+    tokio::spawn(
+        ais::security_events::EventSender::new(std::sync::Arc::new(config.clone()), store.clone())
+            .run(),
+    );
     info!(issuer = %config.issuer_id(), clients = config.clients.len(), "aiaiaiai AIS starting");
     let listener = tokio::net::TcpListener::bind(bind)
         .await

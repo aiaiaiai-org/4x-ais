@@ -65,6 +65,10 @@ struct ClientRecord {
     /// Present for a family product that may ask for product tokens.
     #[serde(default)]
     product: Option<ProductRecord>,
+    /// Where AIS delivers security events (RFC 8417) about the client's
+    /// people, such as a password change (docs/runtime.md).
+    #[serde(default)]
+    events_uri: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +108,9 @@ pub struct Client {
     pub telegram_binding_redirect_uri: Option<String>,
     /// `Some` for a family product: its keys and token grants.
     pub product: Option<Product>,
+    /// Where security events about the client's people are delivered. A
+    /// client without one is not told.
+    pub events_uri: Option<Url>,
 }
 
 #[derive(Clone)]
@@ -285,6 +292,22 @@ impl TryFrom<ClientRecord> for Client {
             .product
             .map(|product| parse_product(id, product))
             .transpose()?;
+        let events_uri = record
+            .events_uri
+            .as_deref()
+            .map(|uri| {
+                Url::parse(uri)
+                    .ok()
+                    .filter(|parsed| {
+                        parsed.scheme() == "https"
+                            && parsed.fragment().is_none()
+                            && parsed.username().is_empty()
+                            && parsed.password().is_none()
+                            && parsed.as_str() == uri
+                    })
+                    .ok_or_else(|| format!("{id}: events_uri must be a normalized https URL"))
+            })
+            .transpose()?;
         Ok(Self {
             client_id: record.client_id,
             name: record.name,
@@ -294,6 +317,7 @@ impl TryFrom<ClientRecord> for Client {
             pub_dress_scope: record.pub_dress,
             telegram_binding_redirect_uri: record.telegram_binding_redirect_uri,
             product,
+            events_uri,
         })
     }
 }
@@ -398,6 +422,37 @@ mod tests {
         assert_eq!(config.issuer_host(), "auth.aiaiaiai.org");
         assert_eq!(config.clients["nilx-one"].skin, Skin::Cell);
         assert_eq!(config.bind.port(), 1927);
+    }
+
+    #[test]
+    fn an_events_uri_is_a_normalized_https_url() {
+        let with = |uri: &str| {
+            let clients = serde_json::json!([
+                { "client_id": "0x1", "name": "0x1", "skin": "cell",
+                  "redirect_uris": ["https://nilx.one/cb"], "events_uri": uri }
+            ]);
+            Config::from_lookup(lookup(&[("AIS_CLIENTS", &clients.to_string())]))
+        };
+        let config = with("https://nilx.one/api/v1/ais/events").unwrap();
+        assert_eq!(
+            config.clients["0x1"].events_uri.as_ref().map(Url::as_str),
+            Some("https://nilx.one/api/v1/ais/events")
+        );
+        for refused in [
+            "http://nilx.one/api/v1/ais/events",
+            "https://nilx.one/events#x",
+            "https://user:pass@nilx.one/events",
+            "HTTPS://NILX.ONE/events",
+            "not a url",
+        ] {
+            assert!(
+                matches!(with(refused), Err(ConfigError::Clients(_))),
+                "{refused}"
+            );
+        }
+        // Without one, the client is not told.
+        let config = Config::from_lookup(lookup(&[])).unwrap();
+        assert!(config.clients["nilx-one"].events_uri.is_none());
     }
 
     #[test]

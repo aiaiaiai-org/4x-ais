@@ -90,6 +90,7 @@ pub(crate) struct AppState {
     // Codes live sixty seconds in this process; a restart only means the
     // person signs in again.
     codes: Arc<Mutex<HashMap<[u8; 32], PendingCode>>>,
+    events: crate::security_events::EventSender,
 }
 
 pub fn router(config: Config, store: Store) -> Router {
@@ -97,9 +98,11 @@ pub fn router(config: Config, store: Store) -> Router {
     let dummy_hash = passwords
         .hash("ais constant-shape dummy password")
         .expect("password hashing must initialize");
+    let config = Arc::new(config);
     let state = AppState {
         keys: Keys::derive(&config.secret),
-        config: Arc::new(config),
+        events: crate::security_events::EventSender::new(config.clone(), store.clone()),
+        config,
         store,
         passwords,
         limiter: Limiter::default(),
@@ -117,6 +120,7 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/.well-known/jwks.json", get(jwks))
         .route("/authorize", get(authorize).post(submit))
         .route("/0x1", get(one_entry))
+        .route("/password", get(password_form).post(change_password))
         .route("/0x1/telegram/result", get(telegram_result))
         .route("/token", post(token))
         .route("/family/pass", post(crate::pass::issue))
@@ -1420,4 +1424,237 @@ pub(crate) fn no_store(status: StatusCode, value: serde_json::Value) -> Response
         .headers_mut()
         .insert("pragma", HeaderValue::from_static("no-cache"));
     response
+}
+
+#[derive(Deserialize)]
+struct PasswordQuery {
+    #[serde(default)]
+    client_id: Option<String>,
+    #[serde(default)]
+    pub_dress: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PasswordForm {
+    #[serde(default)]
+    client_id: String,
+    pub_dress: String,
+    password: String,
+    new_password: String,
+    new_password_confirm: String,
+}
+
+/// The product the page is shown for: presentation only. An unknown or
+/// absent client gets the neutral page; nothing else depends on it.
+fn password_presentation(state: &AppState, client_id: Option<&str>) -> (World, Option<Client>) {
+    let client = client_id.and_then(|id| state.config.clients.get(id).cloned());
+    let world = client
+        .as_ref()
+        .map_or(World::Ecosystem, |client| World::of(&client.client_id));
+    (world, client)
+}
+
+/// `GET /password`: the password change form. A product links here from
+/// "not you?" (`?client_id=`), optionally naming the address.
+async fn password_form(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<PasswordQuery>,
+) -> Response {
+    let language = Language::from(&headers);
+    let (world, client) = password_presentation(&state, query.client_id.as_deref());
+    let address = query
+        .pub_dress
+        .as_deref()
+        .filter(|value| value.len() <= MAX_PARAMETER_BYTES && PubDress::from_str(value).is_ok())
+        .unwrap_or("");
+    page::password_page(
+        language,
+        world,
+        client.as_ref().map(|client| client.name.as_str()),
+        client.as_ref().map(|client| client.client_id.as_str()),
+        StatusCode::OK,
+        None,
+        page::PasswordStep::Form { pub_dress: address },
+    )
+}
+
+/// `POST /password`: proves the current password, stores the new one, and
+/// queues a password-change event for every client that knows the person,
+/// in one transaction. The sign-in limits apply, keyed the same way, so this
+/// form is no way around them.
+async fn change_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<PasswordForm>,
+) -> Response {
+    let now = now();
+    let language = Language::from(&headers);
+    let (world, client) = password_presentation(&state, Some(form.client_id.as_str()));
+    let render = |status, message, address: &str| {
+        page::password_page(
+            language,
+            world,
+            client.as_ref().map(|client| client.name.as_str()),
+            client.as_ref().map(|client| client.client_id.as_str()),
+            status,
+            message,
+            page::PasswordStep::Form { pub_dress: address },
+        )
+    };
+    let Some((pub_dress, label)) =
+        PubDress::from_str(form.pub_dress.trim())
+            .ok()
+            .and_then(|address| {
+                let label = PubDressLabel::stem(&address).ok()?.as_str().to_owned();
+                Some((address, label))
+            })
+    else {
+        return render(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some(Message::InvalidAddress),
+            "",
+        );
+    };
+    let address = pub_dress.as_str().to_owned();
+    let source_key = format!("auth:source:{}", request_source(&headers));
+    let address_key = format!("auth:address:{label}");
+    if !state.limiter.allow(&source_key, now, 20, 15 * 60)
+        || !state.limiter.allow(&address_key, now, 10, 15 * 60)
+        || !state.limiter.allow("auth:global", now, 2_000, 60)
+    {
+        return render(
+            StatusCode::TOO_MANY_REQUESTS,
+            Some(Message::RateLimited),
+            &address,
+        );
+    }
+    let identity = match state.store.find(&pub_dress).await {
+        Ok(value) => value,
+        Err(_) => {
+            return render(
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some(Message::Unavailable),
+                &address,
+            );
+        }
+    };
+    // The same Argon2 work whether or not the address exists.
+    let hash = identity.as_ref().map_or_else(
+        || state.dummy_hash.to_string(),
+        |identity| identity.password_hash.clone(),
+    );
+    let (password, engine) = (form.password.clone(), state.passwords.clone());
+    let checked = hash.clone();
+    let matches = tokio::task::spawn_blocking(move || engine.verify(&password, &checked))
+        .await
+        .unwrap_or(false);
+    let Some(identity) = identity.filter(|_| matches) else {
+        return render(
+            StatusCode::UNAUTHORIZED,
+            Some(Message::InvalidCredentials),
+            &address,
+        );
+    };
+    state.limiter.clear(&address_key);
+    if form.new_password != form.new_password_confirm {
+        return render(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some(Message::PasswordsDiffer),
+            &address,
+        );
+    }
+    let normalized = match state.passwords.validate(&form.new_password) {
+        Ok(value) => value,
+        Err(PolicyError::Length) => {
+            return render(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some(Message::PasswordLength),
+                &address,
+            );
+        }
+        Err(PolicyError::Whitespace) => {
+            return render(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some(Message::PasswordWhitespace),
+                &address,
+            );
+        }
+    };
+    let (engine, candidate, current) = (
+        state.passwords.clone(),
+        normalized.clone(),
+        identity.password_hash.clone(),
+    );
+    let same = tokio::task::spawn_blocking(move || engine.verify(&candidate, &current))
+        .await
+        .unwrap_or(false);
+    if same {
+        return render(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some(Message::SamePassword),
+            &address,
+        );
+    }
+    let engine = state.passwords.clone();
+    let Ok(Some(new_hash)) = tokio::task::spawn_blocking(move || engine.hash(&normalized)).await
+    else {
+        return render(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some(Message::Unavailable),
+            &address,
+        );
+    };
+    let unavailable = || {
+        render(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some(Message::Unavailable),
+            &address,
+        )
+    };
+    let Ok(known_by) = state.store.issued_subjects_of(&identity.subject).await else {
+        return unavailable();
+    };
+    let Some(events) = crate::security_events::password_changed(&state.config, &known_by, now)
+    else {
+        return unavailable();
+    };
+    match state
+        .store
+        .change_password(&identity.subject, &hash, &new_hash, &events, now)
+        .await
+    {
+        Ok(true) => {}
+        // Changed concurrently since it was checked: the person tries again.
+        Ok(false) => {
+            return render(
+                StatusCode::CONFLICT,
+                Some(Message::InvalidCredentials),
+                &address,
+            );
+        }
+        Err(_) => return unavailable(),
+    }
+    // A code issued before the change would still open a session after it:
+    // every pending code for this person is dropped with the old password.
+    {
+        let mut codes = state.codes.lock().expect("code store lock poisoned");
+        codes.retain(|_, pending| {
+            pending.subject
+                != state
+                    .keys
+                    .pairwise_subject(&pending.client_id, &identity.subject)
+        });
+    }
+    let sender = state.events.clone();
+    tokio::spawn(async move { sender.deliver_due(now).await });
+    page::password_page(
+        language,
+        world,
+        client.as_ref().map(|client| client.name.as_str()),
+        client.as_ref().map(|client| client.client_id.as_str()),
+        StatusCode::OK,
+        None,
+        page::PasswordStep::Changed,
+    )
 }
