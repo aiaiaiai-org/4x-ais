@@ -26,14 +26,26 @@
       window.parent.postMessage(message, 'https://web.telegram.org');
     }
   }
+  // The bot's chat, from the client registry; empty when it has none.
+  var chatBot = document.body.dataset.chatBot || '';
+  // Some clients ignore a close; the chat is then opened instead, which
+  // brings the person back to it all the same.
+  var CLOSE_FALLBACK = 2000;
   function close() {
     send('web_app_close');
+    if (!chatBot) return;
+    setTimeout(function () {
+      if (document.visibilityState === 'hidden') return;
+      send('web_app_open_tg_link', { path_full: '/' + chatBot });
+    }, CLOSE_FALLBACK);
   }
   function haptic(kind) {
     send('web_app_trigger_haptic_feedback', kind === 'light'
       ? { type: 'impact', impact_style: 'light' }
       : { type: 'notification', notification_type: kind });
   }
+  // Telegram waits for this before it honours anything else the page asks.
+  send('web_app_ready');
   var back = document.getElementById('back');
   if (back) back.addEventListener('click', close);
   var result = document.getElementById('stages');
