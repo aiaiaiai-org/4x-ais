@@ -29,6 +29,8 @@ pub enum ConfigError {
     ShortSecret(&'static str),
     #[error("AIS_CLIENTS is invalid: {0}")]
     Clients(String),
+    #[error("configure both {0} and {1} with valid provider credentials")]
+    Provider(&'static str, &'static str),
     #[error("AIS_BIND must be a socket address")]
     Bind,
 }
@@ -121,6 +123,7 @@ pub struct Config {
     pub secret: Vec<u8>,
     pub password_pepper: Vec<u8>,
     pub clients: HashMap<String, Client>,
+    pub(crate) provider_clients: crate::issuer::provider::ProviderClients,
     pub database_url: String,
     pub bind: std::net::SocketAddr,
 }
@@ -163,6 +166,7 @@ impl Config {
             secret,
             password_pepper,
             clients,
+            provider_clients: crate::issuer::provider::ProviderClients::from_lookup(&get)?,
             database_url,
             bind,
         })
