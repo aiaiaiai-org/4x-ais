@@ -373,6 +373,34 @@ pub(super) async fn callback(
     }
 }
 
+/// Telegram's profile `id` is the user id. Official examples encode it as a
+/// JSON number; live ID tokens also send a canonical decimal string.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum TelegramId {
+    Number(i64),
+    Text(String),
+}
+
+impl TelegramId {
+    fn account(self) -> Option<i64> {
+        match self {
+            Self::Number(id) => (id > 0).then_some(id),
+            Self::Text(text) => canonical_telegram_id(&text),
+        }
+    }
+}
+
+fn canonical_telegram_id(value: &str) -> Option<i64> {
+    if value.is_empty()
+        || !value.bytes().all(|byte| byte.is_ascii_digit())
+        || (value.len() > 1 && value.starts_with('0'))
+    {
+        return None;
+    }
+    value.parse().ok().filter(|id: &i64| *id > 0)
+}
+
 async fn exchange(
     state: &AppState,
     provider: Provider,
@@ -421,7 +449,7 @@ async fn exchange(
             }
             #[derive(Deserialize)]
             struct Claims {
-                id: i64,
+                id: TelegramId,
                 preferred_username: Option<String>,
             }
             let token = response.json::<Token>().await.ok()?.id_token;
@@ -446,9 +474,9 @@ async fn exchange(
             validation.set_audience(&[credentials.id.as_str()]);
             validation.set_required_spec_claims(&["sub", "exp", "iss", "aud"]);
             let claims = decode::<Claims>(&token, &key, &validation).ok()?.claims;
-            (claims.id > 0).then_some(VerifiedAccount {
+            Some(VerifiedAccount {
                 provider,
-                account: ProviderAccount::Telegram(claims.id),
+                account: ProviderAccount::Telegram(claims.id.account()?),
                 username: claims.preferred_username,
             })
         }
@@ -596,6 +624,40 @@ pub(super) async fn register(ctx: &Ctx<'_>, address: &PubDress, hash: &str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn telegram_id(json: &str) -> Option<i64> {
+        #[derive(Deserialize)]
+        struct Claims {
+            id: TelegramId,
+        }
+        serde_json::from_str::<Claims>(json).ok()?.id.account()
+    }
+
+    #[test]
+    fn telegram_id_accepts_a_json_number_or_a_canonical_decimal_string() {
+        assert_eq!(telegram_id(r#"{"id":73}"#), Some(73));
+        assert_eq!(telegram_id(r#"{"id":"8306595751"}"#), Some(8_306_595_751));
+    }
+
+    #[test]
+    fn telegram_id_rejects_zero_blank_and_noncanonical_forms() {
+        for json in [
+            "{}",
+            r#"{"id":null}"#,
+            r#"{"id":0}"#,
+            r#"{"id":-1}"#,
+            r#"{"id":true}"#,
+            r#"{"id":"0"}"#,
+            r#"{"id":"073"}"#,
+            r#"{"id":"+73"}"#,
+            r#"{"id":"-1"}"#,
+            r#"{"id":"73.0"}"#,
+            r#"{"id":" 73"}"#,
+            r#"{"id":""}"#,
+        ] {
+            assert_eq!(telegram_id(json), None, "{json}");
+        }
+    }
 
     #[test]
     fn derives_from_provider_names_without_exposing_provider_ids() {

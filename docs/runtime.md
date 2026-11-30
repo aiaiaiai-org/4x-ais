@@ -56,7 +56,9 @@ in the AIS client registry.
 | Discord | `AIS_DISCORD_OAUTH_CLIENT_ID`, `AIS_DISCORD_OAUTH_CLIENT_SECRET` | `https://auth.aiaiaiai.org/0x1/provider/discord/callback` |
 
 Discovery advertises the enabled providers in `0x1_providers_supported`.
-Telegram requires the RS256 ID token and the `openid profile` scopes.
+Telegram requires the RS256 ID token and the `openid profile` scopes. The
+profile `id` is the Telegram user id, as a JSON number or a canonical decimal
+string.
 Discord requires `identify`. AIS links the verified account ID when the
 person sets a password. Existing AIS links support provider sign-in directly.
 The relying client receives the usual PKCE authorization code. The 0x1
