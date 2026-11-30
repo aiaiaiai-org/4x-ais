@@ -198,6 +198,16 @@ async fn open(
     callback: &'static str,
     hint: Option<&str>,
 ) -> Flow {
+    open_with_resume(app, client_id, callback, hint, None).await
+}
+
+async fn open_with_resume(
+    app: &Router,
+    client_id: &'static str,
+    callback: &'static str,
+    hint: Option<&str>,
+    resume: Option<&str>,
+) -> Flow {
     let nonce = format!("nonce-{client_id}");
     let scope = if client_id == "nilx-one" || client_id == "0x1" {
         "openid pub_dress"
@@ -214,7 +224,13 @@ async fn open(
         .append_pair("nonce", &nonce)
         .append_pair("code_challenge", &code_challenge(VERIFIER))
         .append_pair("code_challenge_method", "S256");
-    let mut request = get(&format!("/authorize?{}", url.query().unwrap()));
+    let path = if let Some(resume) = resume {
+        url.query_pairs_mut().append_pair("resume", resume);
+        "/0x1"
+    } else {
+        "/authorize"
+    };
+    let mut request = get(&format!("{path}?{}", url.query().unwrap()));
     if let Some(hint) = hint {
         request
             .headers_mut()
@@ -347,6 +363,49 @@ async fn register_cell_for(
         )
         .await;
     (flow, reply)
+}
+
+#[tokio::test]
+async fn resume_locks_only_the_address_remembered_by_ais() {
+    let app = app().await;
+    let (_, reply) = register_cell_for(&app, "0x1", "f", "returning").await;
+    let hint = set_cookie(&reply.headers, "__Host-ais_hint").expect("hint");
+    let address = "0xfreturning";
+
+    for (cookie, requested) in [(None, address), (Some(hint.as_str()), "0x0different")] {
+        let flow = open_with_resume(&app, "0x1", ONE_CALLBACK, cookie, Some(requested)).await;
+        assert_eq!(hidden(&flow.page, "step"), "identify");
+    }
+
+    let flow = open_with_resume(&app, "0x1", ONE_CALLBACK, Some(&hint), Some(address)).await;
+    assert_eq!(hidden(&flow.page, "step"), "sign_in");
+    assert!(flow.page.contains("autocomplete=\"username\" readonly"));
+    let wrong_address = flow
+        .post(
+            &app,
+            &[
+                ("step", "sign_in"),
+                ("pub_dress", "0x0different"),
+                ("password", PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(wrong_address.status, StatusCode::BAD_REQUEST);
+    let reply = flow
+        .post(
+            &app,
+            &[
+                ("step", "sign_in"),
+                ("pub_dress", address),
+                ("password", PASSWORD),
+            ],
+        )
+        .await;
+    let verified = flow
+        .verified(&app, &reply)
+        .await
+        .expect("Core accepts the token");
+    assert_eq!(verified.pub_dress.as_deref(), Some(address));
 }
 
 #[tokio::test]

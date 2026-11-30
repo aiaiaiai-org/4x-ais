@@ -291,6 +291,7 @@ struct AuthorizeQuery {
     nonce: Option<String>,
     code_challenge: Option<String>,
     code_challenge_method: Option<String>,
+    resume: Option<String>,
     telegram_binding_hint: Option<String>,
 }
 
@@ -303,6 +304,8 @@ struct AuthorizationRequest {
     nonce: String,
     code_challenge: String,
     pub_dress_scope: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    locked_pub_dress: Option<String>,
     /// The hint of a `telegram_binding` request. Defaulted, so a request
     /// sealed before this field existed still opens.
     #[serde(default)]
@@ -410,6 +413,7 @@ async fn one_entry(
         && query.nonce.is_none()
         && query.code_challenge.is_none()
         && query.code_challenge_method.is_none()
+        && query.resume.is_none()
     {
         return page::product_entry(Language::from(&headers), &state.config.issuer_host());
     }
@@ -522,6 +526,17 @@ async fn authorize(
         );
     };
     let now = now();
+    let hint = read_cookie(&headers, HINT_COOKIE)
+        .and_then(|value| state.keys.open::<Hint>(HINT_DOMAIN, &value))
+        .filter(|hint| hint.expires_at > now)
+        .and_then(|hint| PubDress::from_str(&hint.pub_dress).ok());
+    // Resume can only lock the address already remembered by this issuer.
+    // A URL parameter alone cannot choose a locked account.
+    let locked_address = hint.as_ref().filter(|address| {
+        client.client_id == "0x1"
+            && telegram_binding_hint.is_none()
+            && query.resume.as_deref() == Some(address.as_str())
+    });
     let request = AuthorizationRequest {
         client_id: client.client_id.clone(),
         redirect_uri,
@@ -529,15 +544,12 @@ async fn authorize(
         nonce,
         code_challenge,
         pub_dress_scope: scopes.contains(&"pub_dress"),
+        locked_pub_dress: locked_address.map(|address| address.as_str().to_owned()),
         telegram_binding_hint,
         browser: browser.clone(),
         expires_at: now + REQUEST_TTL,
     };
     let signed = state.keys.seal(REQUEST_DOMAIN, &request);
-    let hint = read_cookie(&headers, HINT_COOKIE)
-        .and_then(|value| state.keys.open::<Hint>(HINT_DOMAIN, &value))
-        .filter(|hint| hint.expires_at > now)
-        .and_then(|hint| PubDress::from_str(&hint.pub_dress).ok());
     let issuer_host = state.config.issuer_host();
     let view = View {
         language,
@@ -548,12 +560,20 @@ async fn authorize(
         signed: &signed,
         redirect_origin: &origin_of(&request.redirect_uri),
         message: None,
+        locked_address: locked_address.is_some(),
         telegram: request.telegram_binding_hint.is_some(),
     };
     let (prefix, slug) = hint.as_ref().map_or(('0', ""), |address| {
         (address.discriminator(), address.slug())
     });
-    let mut response = page::render(&view, StatusCode::OK, Step::Identify { prefix, slug });
+    let step = match locked_address {
+        Some(address) => Step::SignIn {
+            pub_dress: address.as_str(),
+            slug: address.slug(),
+        },
+        None => Step::Identify { prefix, slug },
+    };
+    let mut response = page::render(&view, StatusCode::OK, step);
     append_cookie(
         &mut response,
         &cookie(BROWSER_COOKIE, &browser, REQUEST_TTL),
@@ -623,6 +643,7 @@ impl Ctx<'_> {
             signed: self.signed,
             redirect_origin: &self.redirect_origin,
             message,
+            locked_address: self.request.locked_pub_dress.is_some(),
             telegram: self.request.telegram_binding_hint.is_some(),
         };
         page::render(&view, status, step)
@@ -767,6 +788,12 @@ async fn submit(
         now,
         source: request_source(&headers),
     };
+    if let Some(address) = ctx.request.locked_pub_dress.as_deref() {
+        if form.step != "sign_in" || form.pub_dress.as_str() != address {
+            return ctx.error(StatusCode::BAD_REQUEST, Message::InvalidCredentials);
+        }
+        return sign_in(&ctx, &form).await;
+    }
     match form.step.as_str() {
         "identify" => identify(&ctx, &form).await,
         "choose" => choose(&ctx, &form).await,
