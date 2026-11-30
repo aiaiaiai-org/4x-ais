@@ -9,7 +9,7 @@ const vm = require('node:vm');
 
 const source = readFileSync(join(__dirname, '../static/credential-autofill.js'), 'utf8');
 
-function harness({ fixed = false, error = false, valid = true, cell = false } = {}) {
+function harness({ fixed = false, error = false, valid = true, cell = false, rememberedBody = '' } = {}) {
   const frames = [];
   const submissions = [];
   let isAutofilled = false;
@@ -18,6 +18,7 @@ function harness({ fixed = false, error = false, valid = true, cell = false } = 
     const listeners = {};
     return {
       value,
+      defaultValue: value,
       addEventListener(name, fn) {
         (listeners[name] ||= []).push(fn);
       },
@@ -26,7 +27,7 @@ function harness({ fixed = false, error = false, valid = true, cell = false } = 
       },
     };
   };
-  const username = element(cell ? '' : '0x0sky');
+  const username = element(cell ? rememberedBody : '0x0sky');
   const prefix = element('0');
   prefix.options = Array.from('0123456789abcdef', value => ({ value, text: '0x' + value }));
   prefix.getAttribute = () => 'Prefix';
@@ -186,6 +187,28 @@ test('cell login splits a saved address and submits the matching pair once', () 
     assert.equal(page.username.value, '0x0sky');
     assert.equal(page.password.value, 'saved password');
   }
+});
+
+test('password-only autofill submits a remembered address once', () => {
+  for (const body of ['sky', '0x0sky']) {
+    const page = harness({ cell: true, rememberedBody: body });
+    page.interact();
+    page.autofill('saved password');
+    page.flush();
+    page.animateAutofill();
+    page.flush();
+    assert.deepEqual(page.submissions, [page.button]);
+    assert.equal(page.step.value, 'sign_in');
+    assert.equal(page.username.value, '0x0' + body);
+  }
+});
+
+test('manual password entry for a remembered address waits for submit', () => {
+  const page = harness({ cell: true, rememberedBody: 'sky' });
+  page.interact();
+  page.type('manual password');
+  page.flush();
+  assert.equal(page.submissions.length, 0);
 });
 
 test('an invalid or missing saved prefix waits for an explicit cell choice', () => {
