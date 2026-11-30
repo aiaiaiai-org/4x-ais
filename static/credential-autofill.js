@@ -24,9 +24,12 @@
   let scheduled = false;
 
   const prefix = form.querySelector('select[name="prefix"]');
-  let lastBody;
+  // AIS can prefill the body from its remembered address. Keep that body
+  // intact (it may start with 0x) and accept a password-only autofill for it.
+  const rememberedBody = entry ? username.defaultValue : '';
+  let lastBody = rememberedBody || undefined;
   let choices;
-  let addressConfirmed = !entry;
+  let addressConfirmed = !entry || Boolean(rememberedBody);
   let continueLabel;
   if (entry) {
     username.name = 'pub_dress';
