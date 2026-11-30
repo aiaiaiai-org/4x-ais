@@ -502,7 +502,7 @@ async fn verified_provider_registration_and_later_sign_in_share_the_same_0x1_sub
                 .append_pair("response_type", "code")
                 .append_pair("redirect_uri", ONE_CALLBACK)
                 .append_pair("scope", "openid pub_dress")
-                .append_pair("state", "product-state")
+                .append_pair("state", "the-state")
                 .append_pair("nonce", &nonce)
                 .append_pair("code_challenge", &code_challenge(VERIFIER))
                 .append_pair("code_challenge_method", "S256")
