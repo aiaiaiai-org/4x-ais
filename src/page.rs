@@ -151,6 +151,7 @@ pub struct View<'a> {
     pub signed: &'a str,
     pub redirect_origin: &'a str,
     pub message: Option<Message>,
+    pub locked_address: bool,
     /// A Telegram chat login: the page runs inside Telegram and hands its
     /// signed `initData` to the client through the code exchange.
     pub telegram: bool,
@@ -340,6 +341,13 @@ fn username_field(
     sign_in: bool,
 ) -> String {
     let address = escape(pub_dress);
+    if sign_in && view.locked_address {
+        return format!(
+            "<label for=\"username\">{name_label}</label><div class=\"address-field\">\
+             <input id=\"username\" name=\"pub_dress\" type=\"text\" value=\"{address}\" \
+             autocomplete=\"username\" readonly></div>"
+        );
+    }
     // Registration remains bound to the server-assigned address. At sign-in,
     // the cell skin can accept a different saved username; the issuer still
     // validates its full pub_dress and password, including rate limits.

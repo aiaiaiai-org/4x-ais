@@ -43,6 +43,27 @@ remains available for verification. Maintain a secure, recoverable copy of
 these values together with the database; a volume backup alone is not enough.
 Do not assume a recovery copy exists without verifying it.
 
+## 0x1 provider sign-in
+
+Configure the client ID and secret together for each enabled provider in AIS.
+Register the exact callback with the corresponding provider. Keep the
+existing client callback `https://nilx.one/api/v1/auth/aiaiaiai/callback`
+in the AIS client registry.
+
+| Provider | Railway variables | OAuth callback |
+| --- | --- | --- |
+| Telegram | `AIS_TELEGRAM_OAUTH_CLIENT_ID`, `AIS_TELEGRAM_OAUTH_CLIENT_SECRET` | `https://auth.aiaiaiai.org/0x1/provider/telegram/callback` |
+| Discord | `AIS_DISCORD_OAUTH_CLIENT_ID`, `AIS_DISCORD_OAUTH_CLIENT_SECRET` | `https://auth.aiaiaiai.org/0x1/provider/discord/callback` |
+
+Discovery advertises the enabled providers in `0x1_providers_supported`.
+Telegram requires the RS256 ID token and the `openid profile` scopes. The
+profile `id` is the Telegram user id, as a JSON number or a canonical decimal
+string.
+Discord requires `identify`. AIS links the verified account ID when the
+person sets a password. Existing AIS links support provider sign-in directly.
+The relying client receives the usual PKCE authorization code. The 0x1
+activation approval remains part of the product session.
+
 ## Clients
 
 ```json
