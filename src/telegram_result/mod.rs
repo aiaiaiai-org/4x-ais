@@ -109,15 +109,18 @@ fn success_body(labels: &[&str]) -> String {
 /// The page starts neutral and with its first stage pending. Whether it
 /// plays the stages, asks for approval or refuses is the progress route's
 /// answer, never this request's.
-pub(crate) fn callback_page(progress_origin: &str) -> Response {
+/// `chat_bot` is the client's Telegram bot username (registry-validated):
+/// when Telegram does not close the Mini App, the page opens that chat.
+pub(crate) fn callback_page(progress_origin: &str, chat_bot: Option<&str>) -> Response {
     let body = success_body(&SIGN_IN_STAGES);
     let mood = "neutral";
+    let chat_bot = chat_bot.unwrap_or("");
     let html = format!(
         "<!doctype html><html class=\"playing\" lang=\"uk\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\
          <meta name=\"referrer\" content=\"no-referrer\"><title>0x1</title>\
          <style>{STYLE}</style></head>\
-         <body data-progress-origin=\"{progress_origin}\" data-avaia-mood=\"{mood}\">{SCENE}<main>{body}</main><script>{SCRIPT}</script></body></html>"
+         <body data-progress-origin=\"{progress_origin}\" data-chat-bot=\"{chat_bot}\" data-avaia-mood=\"{mood}\">{SCENE}<main>{body}</main><script>{SCRIPT}</script></body></html>"
     );
     let mut response = html.into_response();
     let headers = response.headers_mut();
@@ -147,7 +150,7 @@ mod tests {
     use axum::{body::to_bytes, http::StatusCode};
 
     async fn render() -> (StatusCode, String, String) {
-        let page = callback_page("https://nilx.one");
+        let page = callback_page("https://nilx.one", Some("nilxone_bot"));
         let status = page.status();
         let csp = page.headers()["content-security-policy"]
             .to_str()
@@ -166,9 +169,12 @@ mod tests {
         }
         // The face starts neutral; only the progress answer changes it.
         assert!(body.contains(
-            r#"<body data-progress-origin="https://nilx.one" data-avaia-mood="neutral">"#
+            r#"<body data-progress-origin="https://nilx.one" data-chat-bot="nilxone_bot" data-avaia-mood="neutral">"#
         ));
         assert!(body.contains("web_app_close") && body.contains("web_app_trigger_haptic_feedback"));
+        // Telegram is told the page is ready before anything is asked of it,
+        // and a close that did not happen falls back to opening the chat.
+        assert!(body.contains("web_app_ready") && body.contains("web_app_open_tg_link"));
         assert!(!body.contains("telegram-web-app.js"));
         assert!(
             csp.contains(&format!("script-src {};", csp_hash(SCRIPT))),

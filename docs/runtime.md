@@ -146,6 +146,10 @@ activation approval remains part of the product session.
   `"ais": ["pass.issue"]` may ask `POST /family/pass` for person passes;
   `accounts.put` and `link.read` open `POST /family/accounts` and
   `POST /family/link` (the family link). No client may be named `ais`.
+- **`telegram_bot`** (optional, a bot username without `@`) is the client's
+  Telegram bot. Its sign-in result page in the bot's Mini App first asks
+  Telegram to close; when the client does not, it opens that chat
+  (`t.me/<bot>`), which returns the person to it.
 - **`events_uri`** (optional, a normalized https URL) is where AIS delivers
   security events about the client's people. A client without one is not
   told. See "Security events" below.

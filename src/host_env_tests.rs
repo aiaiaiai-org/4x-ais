@@ -130,6 +130,7 @@ fn the_host_script_writes_an_environment_the_service_accepts() {
         client.events_uri.as_ref().map(url::Url::as_str),
         Some("https://nilx.one/api/v1/ais/events")
     );
+    assert_eq!(client.telegram_bot.as_deref(), Some("nilxone_bot"));
 
     // The secrets are the host's alone: private files, independent values.
     let secrets = directory.path().join("secrets");
