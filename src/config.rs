@@ -69,6 +69,10 @@ struct ClientRecord {
     /// people, such as a password change (docs/runtime.md).
     #[serde(default)]
     events_uri: Option<String>,
+    /// The username of the client's Telegram bot, without `@`. Its sign-in
+    /// result page returns to that chat when Telegram does not close it.
+    #[serde(default)]
+    telegram_bot: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +115,8 @@ pub struct Client {
     /// Where security events about the client's people are delivered. A
     /// client without one is not told.
     pub events_uri: Option<Url>,
+    /// The client's Telegram bot username, when it has one.
+    pub telegram_bot: Option<String>,
 }
 
 #[derive(Clone)]
@@ -308,6 +314,17 @@ impl TryFrom<ClientRecord> for Client {
                     .ok_or_else(|| format!("{id}: events_uri must be a normalized https URL"))
             })
             .transpose()?;
+        if let Some(bot) = &record.telegram_bot {
+            // Telegram usernames: 5-32 of [A-Za-z0-9_], a bot's ends in "bot".
+            let valid = (5..=32).contains(&bot.len())
+                && bot.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && bot.to_ascii_lowercase().ends_with("bot");
+            if !valid {
+                return Err(format!(
+                    "{id}: telegram_bot must be a Telegram bot username"
+                ));
+            }
+        }
         Ok(Self {
             client_id: record.client_id,
             name: record.name,
@@ -318,6 +335,7 @@ impl TryFrom<ClientRecord> for Client {
             telegram_binding_redirect_uri: record.telegram_binding_redirect_uri,
             product,
             events_uri,
+            telegram_bot: record.telegram_bot,
         })
     }
 }
@@ -453,6 +471,35 @@ mod tests {
         // Without one, the client is not told.
         let config = Config::from_lookup(lookup(&[])).unwrap();
         assert!(config.clients["nilx-one"].events_uri.is_none());
+    }
+
+    #[test]
+    fn a_telegram_bot_is_a_bot_username() {
+        let with = |bot: &str| {
+            let clients = serde_json::json!([
+                { "client_id": "0x1", "name": "0x1", "skin": "cell",
+                  "redirect_uris": ["https://nilx.one/cb"], "telegram_bot": bot }
+            ]);
+            Config::from_lookup(lookup(&[("AIS_CLIENTS", &clients.to_string())]))
+        };
+        assert_eq!(
+            with("nilxone_bot").unwrap().clients["0x1"]
+                .telegram_bot
+                .as_deref(),
+            Some("nilxone_bot")
+        );
+        for refused in [
+            "@nilxone_bot",
+            "nilxone",
+            "bot",
+            "nil xone_bot",
+            "\"><script>bot",
+        ] {
+            assert!(
+                matches!(with(refused), Err(ConfigError::Clients(_))),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

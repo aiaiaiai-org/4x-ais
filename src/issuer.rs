@@ -168,15 +168,13 @@ async fn telegram_result(
     if !on_issuer_host(&state, &headers) || World::of(&query.client_id) != World::OneX {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let Some(callback) = state
-        .config
-        .clients
-        .get(&query.client_id)
-        .and_then(|client| client.telegram_binding_redirect_uri.as_deref())
-    else {
+    let Some(client) = state.config.clients.get(&query.client_id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    crate::telegram_result::callback_page(&origin_of(callback))
+    let Some(callback) = client.telegram_binding_redirect_uri.as_deref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    crate::telegram_result::callback_page(&origin_of(callback), client.telegram_bot.as_deref())
 }
 
 async fn telegram_script() -> Response {

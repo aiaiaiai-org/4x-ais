@@ -26,16 +26,44 @@
       window.parent.postMessage(message, 'https://web.telegram.org');
     }
   }
+  // The bot's chat, from the client registry; empty when it has none.
+  var chatBot = document.body.dataset.chatBot || '';
+  // Some clients ignore a close; the chat is then opened instead, which
+  // brings the person back to it all the same.
+  var CLOSE_FALLBACK = 2000;
+  var closeRequested = false, chatRequested = false, fallbackTimer = null;
+  function openChat() {
+    if (chatRequested) return;
+    chatRequested = true;
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    send('web_app_open_tg_link', { path_full: '/' + chatBot });
+  }
   function close() {
+    if (closeRequested || chatRequested) return;
+    closeRequested = true;
     send('web_app_close');
+    if (!chatBot) return;
+    fallbackTimer = setTimeout(function () {
+      fallbackTimer = null;
+      if (document.visibilityState !== 'hidden') openChat();
+    }, CLOSE_FALLBACK);
+  }
+  function returnToChat() {
+    if (chatBot) openChat();
+    else close();
   }
   function haptic(kind) {
     send('web_app_trigger_haptic_feedback', kind === 'light'
       ? { type: 'impact', impact_style: 'light' }
       : { type: 'notification', notification_type: kind });
   }
+  // Telegram waits for this before it honours anything else the page asks.
+  send('web_app_ready');
   var back = document.getElementById('back');
-  if (back) back.addEventListener('click', close);
+  if (back) back.addEventListener('click', returnToChat);
   var result = document.getElementById('stages');
   if (!result) return;
   var approval = document.getElementById('approval');
