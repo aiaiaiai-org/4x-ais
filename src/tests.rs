@@ -27,6 +27,8 @@ const ONE_CALLBACK: &str = "https://nilx.one/api/v1/auth/aiaiaiai/callback";
 pub(crate) const TELEGRAM_CALLBACK: &str = "https://nilx.one/api/v1/telegram/login/callback";
 const PRISM_CALLBACK: &str = "https://prism.aiaiaiai.org/auth/callback";
 const OPEN_CALLBACK: &str = "https://open.example/auth/callback";
+const MARKET_CALLBACK: &str = "https://market.nilx.one/api/v1/auth/aiaiaiai/callback";
+const MARKET_START: &str = "https://market.nilx.one/api/v1/auth/aiaiaiai/start?return=%2F";
 const SECRET: &str = "a-client-secret-of-thirty-two-bytes!";
 /// Never resolves (RFC 2606), so no test reaches a real product.
 const EVENTS_URI: &str = "https://0x1.invalid/api/v1/ais/events";
@@ -77,7 +79,9 @@ fn test_config() -> Config {
         // A public client: no secret, only PKCE.
         { "client_id": "open-app", "name": "Open", "skin": "slug", "redirect_uris": [OPEN_CALLBACK] },
         // Family products (hub.v1): keys and token grants, no secret.
-        { "client_id": "0xda-market", "name": "0xda-market", "skin": "cell", "redirect_uris": [],
+        // A product with its own entry page, `/market`, once `/0xda-market`.
+        { "client_id": "0xda-market", "name": "0xda-market", "skin": "cell", "redirect_uris": [MARKET_CALLBACK],
+          "entry": { "path": "market", "aliases": ["0xda-market"], "start_uri": MARKET_START },
           "product": { "keys": [{ "kid": "m1", "x": public_key(MARKET_KEY) }],
                        "tokens": { "prism-hub": ["hub.call", "hub.events", "telegram.special.purchase", "bond.profile.read"] } } },
         // Holds the link scope but is not 0x1: tests the actor check.
@@ -276,7 +280,7 @@ impl Flow {
         }
         let mut request = Request::post("/token")
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
-        if self.client_id == "open-app" || self.client_id == "0x1" {
+        if matches!(self.client_id, "open-app" | "0x1" | "0xda-market") {
             // A public client names itself and sends no secret.
             pairs.push(("client_id", self.client_id));
         } else {
@@ -743,6 +747,171 @@ async fn product_scoped_entry_fails_closed_without_a_valid_client_request() {
     let reply = send(
         &app,
         Request::get("/0x1")
+            .header(header::HOST, "attacker.example")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_registered_entry_is_visible_but_never_starts_authentication() {
+    let app = app().await;
+    let reply = send(&app, get("/market")).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(
+        reply.body.contains("Sign in to 0xda-market"),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply
+            .body
+            .contains("https://market.nilx.one/api/v1/auth/aiaiaiai/start?return=%2F"),
+        "{}",
+        reply.body
+    );
+    assert!(reply.body.contains(&format!("{HOST_NAME}/market")));
+    assert!(!reply.body.contains("world-0x1"), "not the 0x1 world");
+    assert!(!reply.body.contains("<script"));
+    assert!(reply.headers.get(header::LOCATION).is_none());
+    assert!(set_cookie(&reply.headers, "__Host-ais_authz").is_none());
+    assert!(!reply.body.contains("name=\"request\""));
+    assert_eq!(
+        reply.headers.get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+
+    let ukrainian = send(
+        &app,
+        Request::get("/market")
+            .header(header::HOST, HOST_NAME)
+            .header(header::ACCEPT_LANGUAGE, "uk-UA")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert!(ukrainian.body.contains("Вхід до 0xda-market"));
+}
+
+#[tokio::test]
+async fn an_entry_alias_redirects_to_the_entry_and_keeps_the_query() {
+    let app = app().await;
+    let bare = send(&app, get("/0xda-market")).await;
+    assert_eq!(bare.status, StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(bare.headers.get(header::LOCATION).unwrap(), "/market");
+    let request = send(&app, get("/0xda-market?response_type=code&state=s")).await;
+    assert_eq!(request.status, StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(
+        request.headers.get(header::LOCATION).unwrap(),
+        "/market?response_type=code&state=s"
+    );
+    assert!(set_cookie(&request.headers, "__Host-ais_authz").is_none());
+}
+
+#[tokio::test]
+async fn a_registered_entry_signs_in_to_its_own_client_only() {
+    let app = app().await;
+    let mut url = Url::parse(&format!("{ISSUER}/market")).unwrap();
+    let nonce = "nonce-market".to_owned();
+    url.query_pairs_mut()
+        .append_pair("response_type", "code")
+        .append_pair("redirect_uri", MARKET_CALLBACK)
+        .append_pair("scope", "openid")
+        .append_pair("state", "the-state")
+        .append_pair("nonce", &nonce)
+        .append_pair("code_challenge", &code_challenge(VERIFIER))
+        .append_pair("code_challenge_method", "S256");
+    let reply = send(&app, get(&format!("/market?{}", url.query().unwrap()))).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(
+        reply
+            .body
+            .contains("aiaiaiai AIS × <span class=\"auth-product-name\">0xda-market</span>"),
+        "{}",
+        reply.body
+    );
+    let flow = Flow {
+        client_id: "0xda-market",
+        callback: MARKET_CALLBACK,
+        nonce,
+        request: hidden(&reply.body, "request"),
+        cookie: set_cookie(&reply.headers, "__Host-ais_authz").unwrap(),
+        page: reply.body,
+    };
+    let page = flow
+        .post(
+            &app,
+            &[("step", "identify"), ("prefix", "0"), ("slug", "trader")],
+        )
+        .await;
+    let assignment = hidden(&page.body, "assignment");
+    let finished = flow
+        .post(
+            &app,
+            &[
+                ("step", "register"),
+                ("assignment", &assignment),
+                ("password", PASSWORD),
+                ("password_confirm", PASSWORD),
+            ],
+        )
+        .await;
+    let market = flow
+        .verified(&app, &finished)
+        .await
+        .expect("market audience verified");
+
+    // The same person in 0x1 is another pairwise subject.
+    let one = open(&app, "0x1", ONE_CALLBACK, None).await;
+    let login = one
+        .post(
+            &app,
+            &[
+                ("step", "sign_in"),
+                ("pub_dress", "0x0trader"),
+                ("password", PASSWORD),
+            ],
+        )
+        .await;
+    let in_one = one.verified(&app, &login).await.expect("0x1 verified");
+    assert_ne!(market.subject, in_one.subject);
+
+    // The path fixes the client; the query cannot choose another.
+    for uri in [
+        "/market?client_id=0x1",
+        "/market?client_id=prism",
+        "/market?redirect_uri=https://attacker.example/cb",
+    ] {
+        let reply = send(&app, get(uri)).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::BAD_REQUEST,
+            "{uri}: {}",
+            reply.body
+        );
+        assert!(reply.headers.get(header::LOCATION).is_none(), "{uri}");
+        assert!(
+            set_cookie(&reply.headers, "__Host-ais_authz").is_none(),
+            "{uri}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_registered_entries_answer_and_only_on_the_issuer_host() {
+    let app = app().await;
+    for uri in ["/prism", "/open-app", "/unknown", "/0x2"] {
+        assert_eq!(
+            send(&app, get(uri)).await.status,
+            StatusCode::NOT_FOUND,
+            "{uri}"
+        );
+    }
+    let reply = send(
+        &app,
+        Request::get("/market")
             .header(header::HOST, "attacker.example")
             .body(Body::empty())
             .unwrap(),

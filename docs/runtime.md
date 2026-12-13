@@ -153,6 +153,17 @@ activation approval remains part of the product session.
 - **`events_uri`** (optional, a normalized https URL) is where AIS delivers
   security events about the client's people. A client without one is not
   told. See "Security events" below.
+- **`entry`** (optional) gives the client its own human-facing page on the
+  issuer: `{"path": "market", "aliases": ["0xda-market"], "start_uri": "https://…"}`.
+  `/<path>` follows the rules of the 0x1 entry (docs/service-design.md): the
+  path fixes the client and a `client_id` naming another is refused; a request
+  with OIDC parameters is the ordinary `/authorize`; an address-bar visit shows a
+  page whose only action is a link to `start_uri`, the product's endpoint that
+  creates state, nonce and PKCE. Each alias answers `308` to `/<path>` with the
+  query kept. A path or alias is 1-32 of `[a-z0-9-]`, names one client, and
+  cannot be a path the issuer serves (`0x1`, `authorize`, `token`, …); a client
+  with an entry needs a redirect URI. Adding a product's page is a registry
+  edit, not a code change.
 - **The repository's client registry lives in `deploy/prepare-runtime-env.sh`.**
   Adding a product is a reviewed edit of that file. Keep the live Railway
   `AIS_CLIENTS` variable aligned with the reviewed registry; a source edit
