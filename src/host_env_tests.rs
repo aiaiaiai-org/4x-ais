@@ -149,6 +149,7 @@ fn the_host_script_writes_an_environment_the_service_accepts() {
         market.telegram_binding_redirect_uri.as_deref(),
         Some("https://market.nilx.one/api/v1/telegram/login/callback")
     );
+    assert_eq!(market.telegram_bot.as_deref(), Some("zeroxda_market_bot"));
     let entry = market.entry.as_ref().expect("market has an entry");
     assert_eq!(entry.path, "market");
     assert_eq!(entry.aliases, ["0xda-market"]);
