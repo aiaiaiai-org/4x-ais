@@ -141,13 +141,13 @@ fn the_host_script_writes_an_environment_the_service_accepts() {
     assert_eq!(
         market.redirect_uris,
         [
-            "https://market.nilx.one/api/v1/auth/aiaiaiai/callback",
-            "https://market.nilx.one/api/v1/telegram/login/callback",
+            "https://market.nilx.one/auth/aiaiaiai/callback",
+            "https://market.nilx.one/bot/telegram/login/callback",
         ]
     );
     assert_eq!(
         market.telegram_binding_redirect_uri.as_deref(),
-        Some("https://market.nilx.one/api/v1/telegram/login/callback")
+        Some("https://market.nilx.one/bot/telegram/login/callback")
     );
     assert_eq!(market.telegram_bot.as_deref(), Some("zeroxda_market_bot"));
     let entry = market.entry.as_ref().expect("market has an entry");
@@ -155,7 +155,7 @@ fn the_host_script_writes_an_environment_the_service_accepts() {
     assert_eq!(entry.aliases, ["0xda-market"]);
     assert_eq!(
         entry.start_uri.as_str(),
-        "https://market.nilx.one/api/v1/auth/aiaiaiai/start?return=%2F"
+        "https://market.nilx.one/auth/aiaiaiai/start?return=%2F"
     );
 
     // The secrets are the host's alone: private files, independent values.

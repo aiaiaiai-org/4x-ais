@@ -27,8 +27,8 @@ const ONE_CALLBACK: &str = "https://nilx.one/api/v1/auth/aiaiaiai/callback";
 pub(crate) const TELEGRAM_CALLBACK: &str = "https://nilx.one/api/v1/telegram/login/callback";
 const PRISM_CALLBACK: &str = "https://prism.aiaiaiai.org/auth/callback";
 const OPEN_CALLBACK: &str = "https://open.example/auth/callback";
-const MARKET_CALLBACK: &str = "https://market.nilx.one/api/v1/auth/aiaiaiai/callback";
-const MARKET_START: &str = "https://market.nilx.one/api/v1/auth/aiaiaiai/start?return=%2F";
+const MARKET_CALLBACK: &str = "https://market.nilx.one/auth/aiaiaiai/callback";
+const MARKET_START: &str = "https://market.nilx.one/auth/aiaiaiai/start?return=%2F";
 const SECRET: &str = "a-client-secret-of-thirty-two-bytes!";
 /// Never resolves (RFC 2606), so no test reaches a real product.
 const EVENTS_URI: &str = "https://0x1.invalid/api/v1/ais/events";
@@ -768,7 +768,7 @@ async fn a_registered_entry_is_visible_but_never_starts_authentication() {
     assert!(
         reply
             .body
-            .contains("https://market.nilx.one/api/v1/auth/aiaiaiai/start?return=%2F"),
+            .contains("https://market.nilx.one/auth/aiaiaiai/start?return=%2F"),
         "{}",
         reply.body
     );
