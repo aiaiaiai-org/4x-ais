@@ -142,12 +142,12 @@ fn the_host_script_writes_an_environment_the_service_accepts() {
         market.redirect_uris,
         [
             "https://market.nilx.one/auth/aiaiaiai/callback",
-            "https://market.nilx.one/bot/telegram/login/callback",
+            "https://market.nilx.one/bot?provider=telegram",
         ]
     );
     assert_eq!(
         market.telegram_binding_redirect_uri.as_deref(),
-        Some("https://market.nilx.one/bot/telegram/login/callback")
+        Some("https://market.nilx.one/bot?provider=telegram")
     );
     assert_eq!(market.telegram_bot.as_deref(), Some("zeroxda_market_bot"));
     let entry = market.entry.as_ref().expect("market has an entry");
