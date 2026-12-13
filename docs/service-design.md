@@ -202,3 +202,24 @@ bot first (`docs/identity-boundary.md` in `nilx-one/web`).
 1. Confirm the one-time prefix rule above, including the second-change case.
 2. Confirm the stack choice (Rust, as above).
 3. The name of the first `slug` product that integrates, to test the second skin.
+
+## Bond identity and password AutoFill
+
+For human sign-in in AIS and 0x1, `pub_dress` is the public login, not
+the stable identity. Its prefix is literal `0x` plus one discriminator
+(`0`–`9`, `a`–`f`), followed by the exact slug. Never identify a Bond by
+slug alone: `0x0sky` and `0x7sky` are different handles.
+
+AIS resolves the authenticated account to its immutable, internal `priv_id`.
+Authorized product bindings follow that identifier, not a mutable handle.
+Never show it to users or put it into login fields (even hidden ones),
+password-manager hints, public URLs or logs. Client-scoped OIDC subjects
+remain separate; see the [0x1 identity contract](https://github.com/nilx-one/0x1/blob/master/documents/04-identity.md).
+
+The cell editor shows the selector before the body. For a remembered or
+autofilled login and at password focus, the username input holds the whole
+address once, without a duplicate visible selector. Manual editing restores
+the selector. Only the passwordless identify step sends separate prefix
+and slug; password sign-in sends the complete address. Never recursively
+parse a slug such as `0x0sky` inside `0x10x0sky`. A saved bare slug needs
+an explicit prefix choice, not a guessed account.

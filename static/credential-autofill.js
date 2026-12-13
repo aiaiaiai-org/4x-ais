@@ -27,7 +27,7 @@
   // AIS can prefill the body from its remembered address. Keep that body
   // intact (it may start with 0x) and accept a password-only autofill for it.
   const rememberedBody = entry ? username.defaultValue : '';
-  let lastBody = rememberedBody || undefined;
+  let lastValue = rememberedBody || undefined;
   let choices;
   let addressConfirmed = !entry || Boolean(rememberedBody);
   let continueLabel;
@@ -70,15 +70,41 @@
     username.closest('.address-field').after(choices);
   }
 
-  function splitAddress(saved = false, pasted = false) {
-    if (!prefix || lastBody === username.value) return;
+  // Keep the complete username when selecting credentials. Only manual
+  // editing and the identify request use the separate selector and body.
+  let fullAddress = false;
+  function showAddress() {
+    if (fullAddress || !prefix.value || !username.value || choices) return;
+    username.value = '0x' + prefix.value + username.value;
+    lastValue = username.value;
+    fullAddress = true;
+    prefix.hidden = true;
+  }
+
+  function editBody() {
+    if (!fullAddress || username.value !== lastValue) return;
+    username.value = username.value.slice(3);
+    lastValue = username.value;
+    fullAddress = false;
+    prefix.hidden = false;
+  }
+
+  function syncAddress(saved = false, pasted = false) {
+    if (!prefix || lastValue === username.value) return;
     const match = /^0x(.?)(.*)$/isu.exec(username.value);
     if (!match && !saved) return;
     addressConfirmed = true;
     const digit = match?.[1].toLowerCase();
-    if (match) username.value = match[2];
-    lastBody = username.value;
-    if (digit && /^[0-9a-f]$/.test(digit)) {
+    const valid = digit && /^[0-9a-f]$/.test(digit);
+    fullAddress = Boolean(valid && !pasted);
+    prefix.hidden = fullAddress;
+    if (match) {
+      const value = fullAddress ? '0x' + digit + match[2] : match[2];
+      // Avoid clearing WebKit's AutoFill state by rewriting an identical value.
+      if (username.value !== value) username.value = value;
+    }
+    lastValue = username.value;
+    if (valid) {
       prefix.value = digit;
       closeChoices();
     } else {
@@ -88,9 +114,15 @@
 
   if (prefix) {
     prefix.required = true;
+    if (rememberedBody) showAddress();
+    username.addEventListener('focus', editBody);
+    password.addEventListener('focus', () => {
+      if (username.matches(':-webkit-autofill')) syncAddress(true);
+      if (addressConfirmed) showAddress();
+    });
     const wrapper = form.querySelector('[data-sign-in-prefix]');
     if (wrapper) {
-      splitAddress();
+      syncAddress();
       wrapper.hidden = false;
     }
     prefix.addEventListener('change', () => {
@@ -98,40 +130,52 @@
       maybeSubmit();
     });
     username.addEventListener('input', (event) => {
+      if (fullAddress && username.value !== lastValue) {
+        syncAddress(true);
+        return;
+      }
       // Typing edits the body. A paste or manager may replace it with a full address.
       if (event.inputType === 'insertText' || event.inputType?.startsWith('delete')) {
         addressConfirmed = true;
-        lastBody = undefined;
+        lastValue = undefined;
         // A filled username can arrive as `insertText`; the pseudo-class
         // tells it apart from typing.
-        if (username.matches(':-webkit-autofill')) splitAddress(true);
+        if (username.matches(':-webkit-autofill')) syncAddress(true);
         return;
       }
       // A new paste or drop can equal the body left by a previous split.
       const pasted = event.inputType === 'insertFromPaste' || event.inputType === 'insertFromDrop';
-      if (pasted) lastBody = undefined;
-      splitAddress(event.inputType === 'insertFromPaste' || event.inputType === 'insertReplacementText' ||
+      if (pasted || event.inputType === 'insertFromAutoFill' || event.inputType === 'insertReplacementText') lastValue = undefined;
+      syncAddress(event.inputType === 'insertFromPaste' || event.inputType === 'insertReplacementText' ||
         event.inputType === 'insertFromAutoFill' || username.matches(':-webkit-autofill'), pasted);
     });
     username.addEventListener('change', () => {
-      if (username.matches(':-webkit-autofill')) splitAddress(true);
+      if (username.matches(':-webkit-autofill')) syncAddress(true);
     });
     // WebKit can fill a saved username as plain `insertText`, or without an
     // input event at all. Its :-webkit-autofill animation (auth.css) is the
-    // reliable signal, so the body splits as soon as the manager fills it,
+    // signal to synchronize the selector as soon as the manager fills it,
     // not only when the form submits.
     username.addEventListener('animationstart', (event) => {
-      if (event.animationName === 'credential-autofill-start') splitAddress(true);
+      if (event.animationName === 'credential-autofill-start') syncAddress(true);
     });
-    form.addEventListener('submit', () => {
-      if (username.matches(':-webkit-autofill')) splitAddress(true);
+    form.addEventListener('submit', (event) => {
+      if (username.matches(':-webkit-autofill') || (fullAddress && username.value !== lastValue)) {
+        syncAddress(true);
+      }
+      if (!prefix.value || !username.value || (fullAddress && username.value.length === 3)) {
+        event.preventDefault();
+        username.focus();
+        return;
+      }
       if (!password.value) {
+        editBody();
         if (entry) username.name = 'slug';
         return;
       }
       step.value = 'sign_in';
       username.name = 'pub_dress';
-      username.value = '0x' + prefix.value + username.value;
+      if (!fullAddress) username.value = '0x' + prefix.value + username.value;
     });
   }
 
@@ -152,8 +196,9 @@
       if (submitting || !interacted || !passwordAutofilled) return;
       // An invalid-credentials response must never trigger an autofill retry loop.
       if (document.querySelector('.identity-error')) return;
-      if (prefix && username.matches(':-webkit-autofill')) splitAddress(true);
+      if (prefix && username.matches(':-webkit-autofill')) syncAddress(true);
       if (!addressConfirmed || (prefix && !prefix.value)) return;
+      if (fullAddress && username.value.length === 3) return;
       if (!username.value.trim() || !password.value || !form.checkValidity()) return;
       // The slug skin intentionally hides the full address. Never silently
       // switch its account when a different credential was selected.
@@ -168,20 +213,20 @@
   form.addEventListener('keydown', () => { interacted = true; });
   form.addEventListener('submit', () => { submitting = true; });
 
-  function splitFilledAddress() {
-    if (prefix && username.matches(':-webkit-autofill')) splitAddress(true);
+  function syncFilledAddress() {
+    if (prefix && username.matches(':-webkit-autofill')) syncAddress(true);
   }
 
   password.addEventListener('animationstart', (event) => {
     updateButton();
-    splitFilledAddress();
+    syncFilledAddress();
     if (event.animationName !== 'credential-autofill-start' || !interacted) return;
     passwordAutofilled = true;
     maybeSubmit();
   });
   password.addEventListener('input', (event) => {
     updateButton();
-    splitFilledAddress();
+    syncFilledAddress();
     if (event.inputType === 'insertText' || event.inputType?.startsWith('delete')) {
       passwordAutofilled = false;
       return;
