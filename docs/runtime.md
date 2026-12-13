@@ -160,9 +160,10 @@ activation approval remains part of the product session.
   with OIDC parameters is the ordinary `/authorize`; an address-bar visit shows a
   page whose only action is a link to `start_uri`, the product's endpoint that
   creates state, nonce and PKCE. Each alias answers `308` to `/<path>` with the
-  query kept. A path or alias is 1-32 of `[a-z0-9-]`, names one client, and
-  cannot be a path the issuer serves (`0x1`, `authorize`, `token`, …); a client
-  with an entry needs a redirect URI. Adding a product's page is a registry
+  query kept and `Cache-Control: no-store`. A path or alias is 1-32 of
+  `[a-z0-9-]`, names one client, and cannot be a path the issuer serves
+  (`0x1`, `authorize`, `token`, …); a client with an entry needs a redirect URI
+  sharing the origin of `start_uri`. Adding a product's page is a registry
   edit, not a code change.
 - **The repository's client registry lives in `deploy/prepare-runtime-env.sh`.**
   Adding a product is a reviewed edit of that file. Keep the live Railway

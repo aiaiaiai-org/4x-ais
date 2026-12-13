@@ -477,10 +477,14 @@ async fn client_entry(
             Some(query) => format!("/{}?{query}", entry.path),
             None => format!("/{}", entry.path),
         };
+        let Ok(value) = HeaderValue::from_str(&target) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
         let mut response = StatusCode::PERMANENT_REDIRECT.into_response();
-        if let Ok(value) = HeaderValue::from_str(&target) {
-            response.headers_mut().insert(LOCATION, value);
-        }
+        response.headers_mut().insert(LOCATION, value);
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return response;
     }
     let Ok(Query(mut query)) = Query::<AuthorizeQuery>::try_from_uri(&uri) else {

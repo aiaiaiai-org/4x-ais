@@ -382,8 +382,14 @@ impl TryFrom<ClientRecord> for Client {
             .entry
             .map(|entry| parse_entry(id, entry))
             .transpose()?;
-        if entry.is_some() && record.redirect_uris.is_empty() {
-            return Err(format!("{id}: an entry needs a redirect URI to sign in to"));
+        if let Some(entry) = &entry
+            && !record.redirect_uris.iter().any(|uri| {
+                Url::parse(uri).is_ok_and(|redirect| redirect.origin() == entry.start_uri.origin())
+            })
+        {
+            return Err(format!(
+                "{id}: entry start_uri must share an origin with a redirect URI"
+            ));
         }
         Ok(Self {
             client_id: record.client_id,
@@ -593,6 +599,8 @@ mod tests {
             ("", start),
             ("market/x", start),
             ("market", "http://market.nilx.one/start"),
+            ("market", "https://other.example/start"),
+            ("market", "https://market.nilx.one:8443/start"),
             ("market", "https://market.nilx.one/start#x"),
         ] {
             let refused = with(serde_json::json!([client(
