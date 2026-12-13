@@ -801,8 +801,13 @@ async fn an_entry_alias_redirects_to_the_entry_and_keeps_the_query() {
     let bare = send(&app, get("/0xda-market")).await;
     assert_eq!(bare.status, StatusCode::PERMANENT_REDIRECT);
     assert_eq!(bare.headers.get(header::LOCATION).unwrap(), "/market");
+    assert_eq!(bare.headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
     let request = send(&app, get("/0xda-market?response_type=code&state=s")).await;
     assert_eq!(request.status, StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(
+        request.headers.get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
     assert_eq!(
         request.headers.get(header::LOCATION).unwrap(),
         "/market?response_type=code&state=s"
