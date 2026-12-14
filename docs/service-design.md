@@ -147,8 +147,18 @@ the host binds that transaction to verified provider evidence and exchanges
 and verifies the OIDC result server-side. No authorization code, browser
 cookie, bearer token, or signing key goes to a chat message.
 
-The production registry names only the `0x1` client; the retired
-`nilx-one` client had no subjects to switch. An unregistered client still
+### Product entries from the registry
+
+Any other product gets the same kind of entry from its registry record
+(`entry`, docs/runtime.md), not from code: `0xda-market` has
+`https://auth.aiaiaiai.org/market`, and `/0xda-market` redirects there. Its
+address-bar page links to market's own start endpoint on `market.nilx.one`;
+a full request is the ordinary `/authorize` pinned to `0xda-market`, so a
+person signs in to market as its own product, with a `sub` of its own, while
+the same identity also opens 0x1. The 0x1 entry stays on its own route.
+
+The production registry names the `0x1` and `0xda-market` sign-in clients; the
+retired `nilx-one` client had no subjects to switch. An unregistered client still
 receives a failure even for an otherwise valid scoped entry.
 
 ## Cross-service: no tunnel

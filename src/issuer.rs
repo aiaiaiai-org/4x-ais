@@ -16,9 +16,9 @@ use std::{
 
 use axum::{
     Form, Json, Router,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{
-        HeaderMap, HeaderValue, StatusCode,
+        HeaderMap, HeaderValue, StatusCode, Uri,
         header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, COOKIE, HOST, LOCATION, SET_COOKIE},
     },
     response::{IntoResponse, Response},
@@ -140,6 +140,7 @@ fn router_with_providers(
         .route("/0x1", get(one_entry))
         .route("/0x1/provider/{provider}/callback", get(provider::callback))
         .route("/password", get(password_form).post(change_password))
+        .route("/{entry}", get(client_entry))
         .route("/0x1/telegram/result", get(telegram_result))
         .route("/token", post(token))
         .route("/family/pass", post(crate::pass::issue))
@@ -430,7 +431,15 @@ async fn one_entry(
     }
     // An address-bar visit has no relying-party PKCE transaction. Show the
     // product entry without inventing state, a code, or a product session.
-    if query.response_type.is_none()
+    if is_address_bar_visit(&query) {
+        return page::product_entry(Language::from(&headers), &state.config.issuer_host());
+    }
+    query.client_id = Some("0x1".to_owned());
+    authorize(State(state), headers, Query(query)).await
+}
+
+fn is_address_bar_visit(query: &AuthorizeQuery) -> bool {
+    query.response_type.is_none()
         && query.client_id.is_none()
         && query.redirect_uri.is_none()
         && query.scope.is_none()
@@ -440,10 +449,63 @@ async fn one_entry(
         && query.code_challenge_method.is_none()
         && query.resume.is_none()
         && query.provider.is_none()
-    {
-        return page::product_entry(Language::from(&headers), &state.config.issuer_host());
+}
+
+/// A product's own entry, `/<path>` as its registry record names it. The
+/// same rules as the 0x1 entry: the client is fixed by the path, never by
+/// the query; an address-bar visit sends the person to the product to start
+/// a real sign-in; anything else is the ordinary `/authorize`. An alias
+/// redirects to the path with the query kept.
+async fn client_entry(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(path): Path<String>,
+    uri: Uri,
+) -> Response {
+    if !on_issuer_host(&state, &headers) {
+        return StatusCode::NOT_FOUND.into_response();
     }
-    query.client_id = Some("0x1".to_owned());
+    let clients = state.config.clients.values();
+    let Some((client, entry)) = clients
+        .filter_map(|client| client.entry.as_ref().map(|entry| (client, entry)))
+        .find(|(_, entry)| entry.path == path || entry.aliases.contains(&path))
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if entry.path != path {
+        let target = match uri.query() {
+            Some(query) => format!("/{}?{query}", entry.path),
+            None => format!("/{}", entry.path),
+        };
+        let Ok(value) = HeaderValue::from_str(&target) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let mut response = StatusCode::PERMANENT_REDIRECT.into_response();
+        response.headers_mut().insert(LOCATION, value);
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
+    let Ok(Query(mut query)) = Query::<AuthorizeQuery>::try_from_uri(&uri) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if query
+        .client_id
+        .as_deref()
+        .is_some_and(|id| id != client.client_id)
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if is_address_bar_visit(&query) {
+        return page::client_entry(
+            Language::from(&headers),
+            &state.config.issuer_host(),
+            client,
+            entry,
+        );
+    }
+    query.client_id = Some(client.client_id.clone());
     authorize(State(state), headers, Query(query)).await
 }
 

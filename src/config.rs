@@ -75,6 +75,18 @@ struct ClientRecord {
     /// result page returns to that chat when Telegram does not close it.
     #[serde(default)]
     telegram_bot: Option<String>,
+    /// The client's own entry page on the issuer (docs/runtime.md).
+    #[serde(default)]
+    entry: Option<EntryRecord>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntryRecord {
+    path: String,
+    #[serde(default)]
+    aliases: Vec<String>,
+    start_uri: String,
 }
 
 #[derive(Deserialize)]
@@ -119,7 +131,33 @@ pub struct Client {
     pub events_uri: Option<Url>,
     /// The client's Telegram bot username, when it has one.
     pub telegram_bot: Option<String>,
+    /// The client's own human-facing entry on the issuer, when it has one.
+    pub entry: Option<Entry>,
 }
+
+/// A product-scoped entry: `/<path>` on the issuer, pinned to one client.
+/// The registry, not the code, decides which products have one.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub path: String,
+    /// Older paths that redirect to `path`, query kept.
+    pub aliases: Vec<String>,
+    /// Where an address-bar visit is sent to start a real sign-in: the
+    /// product's own endpoint, which creates state, nonce and PKCE.
+    pub start_uri: Url,
+}
+
+/// Paths the issuer serves itself; no entry may take them.
+const RESERVED_ENTRY_PATHS: &[&str] = &[
+    "0x1",
+    "authorize",
+    "token",
+    "password",
+    "static",
+    "family",
+    "healthz",
+    "well-known",
+];
 
 #[derive(Clone)]
 pub struct Config {
@@ -223,6 +261,17 @@ fn parse_clients(value: &str) -> Result<HashMap<String, Client>, ConfigError> {
         let client = Client::try_from(record).map_err(ConfigError::Clients)?;
         if clients.insert(client.client_id.clone(), client).is_some() {
             return Err(ConfigError::Clients("duplicate client_id".into()));
+        }
+    }
+    // An entry path or alias names exactly one client.
+    let mut paths = std::collections::HashSet::new();
+    for entry in clients.values().filter_map(|client| client.entry.as_ref()) {
+        for path in std::iter::once(&entry.path).chain(&entry.aliases) {
+            if !paths.insert(path.as_str()) {
+                return Err(ConfigError::Clients(format!(
+                    "entry path {path:?} is used twice"
+                )));
+            }
         }
     }
     // A product may ask for tokens only to other registered products.
@@ -329,6 +378,19 @@ impl TryFrom<ClientRecord> for Client {
                 ));
             }
         }
+        let entry = record
+            .entry
+            .map(|entry| parse_entry(id, entry))
+            .transpose()?;
+        if let Some(entry) = &entry
+            && !record.redirect_uris.iter().any(|uri| {
+                Url::parse(uri).is_ok_and(|redirect| redirect.origin() == entry.start_uri.origin())
+            })
+        {
+            return Err(format!(
+                "{id}: entry start_uri must share an origin with a redirect URI"
+            ));
+        }
         Ok(Self {
             client_id: record.client_id,
             name: record.name,
@@ -340,8 +402,41 @@ impl TryFrom<ClientRecord> for Client {
             product,
             events_uri,
             telegram_bot: record.telegram_bot,
+            entry,
         })
     }
+}
+
+fn parse_entry(id: &str, record: EntryRecord) -> Result<Entry, String> {
+    let valid = |path: &str| {
+        (1..=32).contains(&path.len())
+            && path
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            && !RESERVED_ENTRY_PATHS.contains(&path)
+    };
+    for path in std::iter::once(&record.path).chain(&record.aliases) {
+        if !valid(path) {
+            return Err(format!(
+                "{id}: entry path {path:?} must be 1-32 of [a-z0-9-] and not one the issuer serves"
+            ));
+        }
+    }
+    let start_uri = Url::parse(&record.start_uri)
+        .ok()
+        .filter(|parsed| {
+            parsed.scheme() == "https"
+                && parsed.fragment().is_none()
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+                && parsed.as_str() == record.start_uri
+        })
+        .ok_or_else(|| format!("{id}: entry start_uri must be a normalized https URL"))?;
+    Ok(Entry {
+        path: record.path,
+        aliases: record.aliases,
+        start_uri,
+    })
 }
 
 fn is_token_word(value: &str, extra: &[u8]) -> bool {
@@ -475,6 +570,67 @@ mod tests {
         // Without one, the client is not told.
         let config = Config::from_lookup(lookup(&[])).unwrap();
         assert!(config.clients["nilx-one"].events_uri.is_none());
+    }
+
+    #[test]
+    fn an_entry_is_a_free_path_with_an_https_start() {
+        let with = |records: serde_json::Value| {
+            Config::from_lookup(lookup(&[("AIS_CLIENTS", &records.to_string())]))
+        };
+        let client = |id: &str, entry: serde_json::Value| {
+            serde_json::json!({ "client_id": id, "name": id, "skin": "cell",
+                                "redirect_uris": ["https://market.nilx.one/cb"], "entry": entry })
+        };
+        let start = "https://market.nilx.one/start?return=%2F";
+        let config = with(serde_json::json!([client(
+            "market",
+            serde_json::json!({ "path": "market", "aliases": ["0xda-market"], "start_uri": start })
+        )]))
+        .unwrap();
+        let entry = config.clients["market"].entry.as_ref().unwrap();
+        assert_eq!(entry.path, "market");
+        assert_eq!(entry.aliases, ["0xda-market"]);
+        assert_eq!(entry.start_uri.as_str(), start);
+
+        for (path, start_uri) in [
+            ("0x1", start),
+            ("authorize", start),
+            ("Market", start),
+            ("", start),
+            ("market/x", start),
+            ("market", "http://market.nilx.one/start"),
+            ("market", "https://other.example/start"),
+            ("market", "https://market.nilx.one:8443/start"),
+            ("market", "https://market.nilx.one/start#x"),
+        ] {
+            let refused = with(serde_json::json!([client(
+                "market",
+                serde_json::json!({ "path": path, "start_uri": start_uri })
+            )]));
+            assert!(
+                matches!(refused, Err(ConfigError::Clients(_))),
+                "{path} {start_uri}"
+            );
+        }
+        // One path, one client: an alias cannot take another client's path.
+        let twice = with(serde_json::json!([
+            client(
+                "market",
+                serde_json::json!({ "path": "market", "start_uri": start })
+            ),
+            client(
+                "shop",
+                serde_json::json!({ "path": "shop", "aliases": ["market"], "start_uri": start })
+            ),
+        ]));
+        assert!(matches!(twice, Err(ConfigError::Clients(_))));
+        // An entry signs in, so it needs somewhere to send the code.
+        let nowhere = with(serde_json::json!([
+            { "client_id": "market", "name": "market", "skin": "cell", "redirect_uris": [],
+              "entry": { "path": "market", "start_uri": start },
+              "product": { "keys": [{ "kid": "k1", "x": "7TXKXQhY8WDfOdzusxK-5hQyd6w4QtxBCzyAACzubzY" }] } }
+        ]));
+        assert!(matches!(nowhere, Err(ConfigError::Clients(_))));
     }
 
     #[test]

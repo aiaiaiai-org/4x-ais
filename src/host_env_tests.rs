@@ -87,11 +87,11 @@ fn the_host_script_writes_an_environment_the_service_accepts() {
     let config = Config::from_lookup(|key| values.get(key).cloned()).expect("the service starts");
     assert_eq!(config.issuer_id(), "https://auth.aiaiaiai.org");
 
-    // Three clients: 0x1 (public, on its two exact callbacks) and the two
-    // products that only speak to other products (no redirect URIs).
+    // Four clients: 0x1 and 0xda-market (public, each on its two exact
+    // callbacks) and the two products that only speak to other products.
     let mut ids = config.clients.keys().cloned().collect::<Vec<_>>();
     ids.sort();
-    assert_eq!(ids, ["0x1", "prism-ai", "prism-hubot"]);
+    assert_eq!(ids, ["0x1", "0xda-market", "prism-ai", "prism-hubot"]);
     // The deployment policy, pinned: least privilege for both products.
     for id in ["prism-ai", "prism-hubot"] {
         let client = &config.clients[id];
@@ -131,6 +131,32 @@ fn the_host_script_writes_an_environment_the_service_accepts() {
         Some("https://nilx.one/api/v1/ais/events")
     );
     assert_eq!(client.telegram_bot.as_deref(), Some("nilxone_bot"));
+    assert!(client.entry.is_none(), "0x1 keeps its own /0x1 route");
+
+    // 0xda-market: public, its own callbacks on market.nilx.one, and /market.
+    let market = &config.clients["0xda-market"];
+    assert_eq!(market.secret_sha256, None);
+    assert!(market.pub_dress_scope);
+    assert!(market.product.is_none());
+    assert_eq!(
+        market.redirect_uris,
+        [
+            "https://market.nilx.one/auth/aiaiaiai/callback",
+            "https://market.nilx.one/bot?provider=telegram",
+        ]
+    );
+    assert_eq!(
+        market.telegram_binding_redirect_uri.as_deref(),
+        Some("https://market.nilx.one/bot?provider=telegram")
+    );
+    assert_eq!(market.telegram_bot.as_deref(), Some("zeroxda_market_bot"));
+    let entry = market.entry.as_ref().expect("market has an entry");
+    assert_eq!(entry.path, "market");
+    assert_eq!(entry.aliases, ["0xda-market"]);
+    assert_eq!(
+        entry.start_uri.as_str(),
+        "https://market.nilx.one/auth/aiaiaiai/start?return=%2F"
+    );
 
     // The secrets are the host's alone: private files, independent values.
     let secrets = directory.path().join("secrets");

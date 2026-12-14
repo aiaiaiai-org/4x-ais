@@ -578,6 +578,59 @@ pub fn product_entry(language: Language, issuer_host: &str) -> Response {
     )
 }
 
+/// The entry a product names in the registry (`/<path>`). An address-bar
+/// visit has no sign-in request, so it sends the person to the product,
+/// which starts one. Like the 0x1 entry, it never creates a code, a form,
+/// a cookie or a redirect of its own.
+pub fn client_entry(
+    language: Language,
+    issuer_host: &str,
+    client: &crate::config::Client,
+    entry: &crate::config::Entry,
+) -> Response {
+    let product = escape(&client.name);
+    let (heading, explanation, action, note) = match language {
+        Language::English => (
+            format!("Sign in to {product}"),
+            format!(
+                "For your account's security, {product} must start a one-time sign-in request before you enter your password."
+            ),
+            format!("Continue through {product}"),
+            format!(
+                "If sign-in is not available, return to {product}. Do not create another account to work around it."
+            ),
+        ),
+        Language::Ukrainian => (
+            format!("Вхід до {product}"),
+            format!(
+                "Для захисту вашого акаунта {product} має створити одноразовий запит на вхід до введення пароля."
+            ),
+            format!("Продовжити через {product}"),
+            format!(
+                "Якщо вхід недоступний, поверніться до {product}. Не створюйте іншого акаунта для обходу цього кроку."
+            ),
+        ),
+    };
+    let body = format!(
+        r#"<p class="surface-kicker">{ICON_MARK}<span class="world-wordmark">aiaiaiai AIS × </span><span class="auth-product-name">{product}</span></p><h1>{heading}</h1>
+           <p class="identity-status">{explanation}</p>
+           <p><a class="text-action world-primary" href="{start}">{ICON_ENTER}{action}</a></p>
+           <p class="identity-status">{note}</p><p class="world-origin">{ICON_LINK}<span>{host}/{path}</span></p>"#,
+        start = escape(entry.start_uri.as_str()),
+        host = escape(issuer_host),
+        path = escape(&entry.path),
+    );
+    document(
+        language,
+        World::of(&client.client_id),
+        StatusCode::OK,
+        &heading,
+        &body,
+        "",
+        Scripts::default(),
+    )
+}
+
 pub fn landing() -> Response {
     let body = "<p class=\"surface-kicker\">aiaiaiai AIS</p><h1>Sign in from a product</h1>\
                 <p class=\"identity-status\">Products send you here when you sign in.</p>";
