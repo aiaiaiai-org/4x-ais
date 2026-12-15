@@ -73,11 +73,13 @@
   // Keep the complete username when selecting credentials. Only manual
   // editing and the identify request use the separate selector and body.
   let fullAddress = false;
+  let editedBody = false;
   function showAddress() {
     if (fullAddress || !prefix.value || !username.value || choices) return;
     username.value = '0x' + prefix.value + username.value;
     lastValue = username.value;
     fullAddress = true;
+    editedBody = false;
     prefix.hidden = true;
   }
 
@@ -86,14 +88,19 @@
     username.value = username.value.slice(3);
     lastValue = username.value;
     fullAddress = false;
+    editedBody = true;
     prefix.hidden = false;
   }
 
-  function syncAddress(saved = false, pasted = false) {
-    if (!prefix || lastValue === username.value) return;
+  function syncAddress(saved = false, pasted = false, freshAutofill = false) {
+    // A new WebKit autofill animation can replace the edited body with an
+    // identical string that is actually a complete saved address. Do not
+    // infer a new credential from subsequent value-only checks.
+    if (!prefix || (lastValue === username.value && !(freshAutofill && editedBody))) return;
     const match = /^0x(.?)(.*)$/isu.exec(username.value);
     if (!match && !saved) return;
     addressConfirmed = true;
+    editedBody = false;
     const digit = match?.[1].toLowerCase();
     const valid = digit && /^[0-9a-f]$/.test(digit);
     fullAddress = Boolean(valid && !pasted);
@@ -130,6 +137,14 @@
       maybeSubmit();
     });
     username.addEventListener('input', (event) => {
+      const pasted = event.inputType === 'insertFromPaste' || event.inputType === 'insertFromDrop';
+      if (pasted) {
+        // A clipboard edit is not a saved credential, even when the field
+        // still displays the full address after autofill while focused.
+        lastValue = undefined;
+        syncAddress(true, true);
+        return;
+      }
       if (fullAddress && username.value !== lastValue) {
         syncAddress(true);
         return;
@@ -143,11 +158,9 @@
         if (username.matches(':-webkit-autofill')) syncAddress(true);
         return;
       }
-      // A new paste or drop can equal the body left by a previous split.
-      const pasted = event.inputType === 'insertFromPaste' || event.inputType === 'insertFromDrop';
-      if (pasted || event.inputType === 'insertFromAutoFill' || event.inputType === 'insertReplacementText') lastValue = undefined;
-      syncAddress(event.inputType === 'insertFromPaste' || event.inputType === 'insertReplacementText' ||
-        event.inputType === 'insertFromAutoFill' || username.matches(':-webkit-autofill'), pasted);
+      if (event.inputType === 'insertFromAutoFill' || event.inputType === 'insertReplacementText') lastValue = undefined;
+      syncAddress(event.inputType === 'insertReplacementText' ||
+        event.inputType === 'insertFromAutoFill' || username.matches(':-webkit-autofill'));
     });
     username.addEventListener('change', () => {
       if (username.matches(':-webkit-autofill')) syncAddress(true);
@@ -157,7 +170,10 @@
     // signal to synchronize the selector as soon as the manager fills it,
     // not only when the form submits.
     username.addEventListener('animationstart', (event) => {
-      if (event.animationName === 'credential-autofill-start') syncAddress(true);
+      if (event.animationName === 'credential-autofill-start') {
+        syncAddress(true, false, true);
+        maybeSubmit();
+      }
     });
     form.addEventListener('submit', (event) => {
       if (username.matches(':-webkit-autofill') || (fullAddress && username.value !== lastValue)) {
@@ -203,7 +219,6 @@
       // The slug skin intentionally hides the full address. Never silently
       // switch its account when a different credential was selected.
       if (fixedAddress && username.value !== fixedAddress.value) return;
-      submitting = true;
       form.requestSubmit(button); // validates and sends the existing OIDC form
     });
   }
@@ -211,7 +226,9 @@
   form.addEventListener('pointerdown', () => { interacted = true; }, { passive: true });
   form.addEventListener('touchstart', () => { interacted = true; }, { passive: true });
   form.addEventListener('keydown', () => { interacted = true; });
-  form.addEventListener('submit', () => { submitting = true; });
+  form.addEventListener('submit', (event) => {
+    if (!event.defaultPrevented) submitting = true;
+  });
 
   function syncFilledAddress() {
     if (prefix && username.matches(':-webkit-autofill')) syncAddress(true);
