@@ -23,7 +23,12 @@ function harness({ fixed = false, error = false, valid = true, cell = false, rem
         (listeners[name] ||= []).push(fn);
       },
       dispatch(name, data = {}) {
-        for (const fn of listeners[name] || []) fn({ target: this, ...data });
+        const event = {
+          target: this, defaultPrevented: false,
+          preventDefault() { this.defaultPrevented = true; }, ...data,
+        };
+        for (const fn of listeners[name] || []) fn(event);
+        return event;
       },
     };
   };
@@ -32,7 +37,7 @@ function harness({ fixed = false, error = false, valid = true, cell = false, rem
   prefix.options = Array.from('0123456789abcdef', value => ({ value, text: '0x' + value }));
   prefix.getAttribute = () => 'Prefix';
   username.matches = (query) => query === ':-webkit-autofill' && usernameAutofilled;
-  username.focus = () => {};
+  username.focus = () => username.dispatch('focus');
   let choices;
   username.closest = () => ({ after(node) { choices = node; } });
   const step = element(cell ? 'identify' : 'sign_in');
@@ -58,8 +63,7 @@ function harness({ fixed = false, error = false, valid = true, cell = false, rem
   };
   form.checkValidity = () => valid;
   form.requestSubmit = (target) => {
-    form.dispatch('submit');
-    submissions.push(target);
+    if (!form.dispatch('submit').defaultPrevented) submissions.push(target);
   };
   const document = {
     createElement() {
@@ -178,7 +182,7 @@ test('cell login splits a saved address and submits the matching pair once', () 
     }
     page.fillAddress('0x0sky');
     assert.equal(page.prefix.value, '0');
-    assert.equal(page.username.value, 'sky');
+    assert.equal(page.username.value, '0x0sky');
     if (!passwordFirst) page.autofill('saved password');
     page.flush();
     assert.deepEqual(page.submissions, [page.button]);
@@ -267,7 +271,7 @@ test('a nested split is not parsed again by later autofill signals', () => {
   page.interact();
   page.fillAddress('0x10x0sky');
   assert.equal(page.prefix.value, '1');
-  assert.equal(page.username.value, '0x0sky');
+  assert.equal(page.username.value, '0x10x0sky');
   page.markUsernameAutofilled();
   page.username.dispatch('change');
   page.autofill('saved password');
@@ -344,7 +348,7 @@ test('a username filled as insertText splits at once, not only at submit', () =>
   page.username.value = '0xfrSb';
   page.username.dispatch('input', { inputType: 'insertText' });
   assert.equal(page.prefix.value, 'f');
-  assert.equal(page.username.value, 'rSb');
+  assert.equal(page.username.value, '0xfrSb');
   assert.equal(page.submissions.length, 0);
 });
 
@@ -354,7 +358,7 @@ test('the autofill animation on the username splits a silently filled address', 
   page.username.value = '0xfrSb';
   page.username.dispatch('animationstart', { animationName: 'credential-autofill-start' });
   assert.equal(page.prefix.value, 'f');
-  assert.equal(page.username.value, 'rSb');
+  assert.equal(page.username.value, '0xfrSb');
   page.autofill('saved password');
   page.flush();
   assert.deepEqual(page.submissions, [page.button]);
@@ -369,4 +373,123 @@ test('typed text is never split, even when it starts like an address', () => {
   page.username.dispatch('input', { inputType: 'insertText' });
   assert.equal(page.prefix.value, '1');
   assert.equal(page.username.value, '0x0sky');
+});
+
+test('remembered usernames expose one whole prefix before password focus and after editing', () => {
+  const page = harness({ cell: true, rememberedBody: '0x0sky' });
+  assert.equal(page.username.value, '0x00x0sky');
+  assert.equal(page.prefix.hidden, true);
+  page.username.dispatch('focus');
+  assert.equal(page.username.value, '0x0sky');
+  assert.equal(page.prefix.hidden, false);
+  page.prefix.value = '7';
+  page.prefix.dispatch('change');
+  page.password.dispatch('focus');
+  page.password.dispatch('focus');
+  assert.equal(page.username.value, '0x70x0sky');
+  page.form.dispatch('submit');
+  assert.equal(page.username.name, 'slug');
+  assert.equal(page.username.value, '0x0sky');
+  assert.equal(page.prefix.value, '7');
+});
+
+test('changing only the saved discriminator retains the exact slug and submits once', () => {
+  const page = harness({ cell: true, rememberedBody: 'Sky' });
+  page.interact();
+  page.fillAddress('0xfSky');
+  page.password.dispatch('focus');
+  assert.equal(page.username.value, '0xfSky');
+  assert.equal(page.prefix.value, 'f');
+  page.autofill('saved password');
+  page.flush();
+  assert.deepEqual(page.submissions, [page.button]);
+  assert.equal(page.username.value, '0xfSky');
+});
+
+test('a prefix without a body cannot trigger a password submission', () => {
+  const page = harness({ cell: true });
+  page.interact();
+  page.fillAddress('0x7');
+  page.autofill('saved password');
+  page.flush();
+  assert.equal(page.submissions.length, 0);
+});
+
+test('a saved address equal to the edited body replaces the previous prefix', () => {
+  const page = harness({ cell: true, rememberedBody: '0x7sky' });
+  page.username.dispatch('focus');
+  page.fillAddress('0x7sky');
+  assert.equal(page.prefix.value, '7');
+  assert.equal(page.username.value, '0x7sky');
+});
+
+test('a silent autofill matching the edited nested slug changes to the selected address', () => {
+  const page = harness({ cell: true, rememberedBody: '0x7sky' });
+  page.interact();
+  page.username.dispatch('focus');
+  assert.equal(page.username.value, '0x7sky');
+  page.markUsernameAutofilled();
+  page.username.dispatch('animationstart', { animationName: 'credential-autofill-start' });
+  page.autofill('saved password');
+  page.flush();
+  assert.deepEqual(page.submissions, [page.button]);
+  assert.equal(page.username.value, '0x7sky');
+  assert.equal(page.prefix.value, '7');
+});
+
+test('password-only autofill after editing retains the nested slug without a new username signal', () => {
+  const page = harness({ cell: true, rememberedBody: '0x7sky' });
+  page.interact();
+  page.username.dispatch('focus');
+  page.password.dispatch('focus');
+  page.autofill('saved password');
+  page.flush();
+  assert.deepEqual(page.submissions, [page.button]);
+  assert.equal(page.username.value, '0x00x7sky');
+});
+
+test('a prevented incomplete-address submit does not disable subsequent automatic submission', () => {
+  const page = harness({ cell: true });
+  page.interact();
+  page.fillAddress('0x7');
+  assert.equal(page.form.dispatch('submit').defaultPrevented, true);
+  page.fillAddress('0x7sky');
+  page.autofill('saved password');
+  page.flush();
+  assert.deepEqual(page.submissions, [page.button]);
+  assert.equal(page.username.value, '0x7sky');
+});
+
+test('pasting or dropping a bare slug after autofill keeps the chosen prefix', () => {
+  for (const inputType of ['insertFromPaste', 'insertFromDrop']) {
+    const page = harness({ cell: true });
+    page.interact();
+    page.username.dispatch('focus');
+    page.fillAddress('0x7sky');
+    page.username.value = 'other';
+    page.username.dispatch('input', { inputType });
+    assert.equal(page.prefix.value, '7');
+    assert.equal(page.prefix.hidden, false);
+    assert.equal(page.username.value, 'other');
+    assert.ok(page.choices);
+    page.prefix.dispatch('change');
+    page.autofill('saved password');
+    page.flush();
+    assert.deepEqual(page.submissions, [page.button]);
+    assert.equal(page.username.value, '0x7other');
+  }
+});
+
+test('a late silent username autofill schedules submission after the password frame', () => {
+  const page = harness({ cell: true });
+  page.interact();
+  page.autofill('saved password');
+  page.flush();
+  assert.equal(page.submissions.length, 0);
+  page.username.value = '0x7sky';
+  page.markUsernameAutofilled();
+  page.username.dispatch('animationstart', { animationName: 'credential-autofill-start' });
+  page.flush();
+  assert.deepEqual(page.submissions, [page.button]);
+  assert.equal(page.username.value, '0x7sky');
 });
