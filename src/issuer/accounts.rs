@@ -86,9 +86,15 @@ struct Session {
 #[derive(Clone)]
 enum ConnectStep {
     Idle,
-    Redirected { state: String, expires_at: u64 },
+    Redirected {
+        state: String,
+        expires_at: u64,
+    },
     Exchanging(String),
-    Verified { profile: VerifiedProfile, proof: String },
+    Verified {
+        profile: VerifiedProfile,
+        proof: String,
+    },
 }
 
 impl Accounts {
