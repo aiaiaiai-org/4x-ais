@@ -16,6 +16,24 @@ neither create a second AIS person nor authorize an automatic publication.
 The first pilot is one owner with a primary personal profile and two
 independent trading profiles, with one explicitly selected publication target.
 
+## Two-level account model
+
+| Level | Meaning | Relationships and authority |
+| --- | --- | --- |
+| Level 1 — personal | A real person represented by one AIS Identity; may designate a principal personal Meta profile. | One per person; signs in through AIS. Owns or explicitly manages zero or many Level 2 accounts. Primary social handle is presentation, not the AIS key. |
+| Level 2 — managed profile | Public page, trading brand, thematic profile, project/public community account, or other social publishing destination. | Many per Level 1 owner; each has its own stable provider identity, consent, scopes, lifecycle and optional channel. Not a new AIS human identity, password or automatic sign-in credential. |
+
+There is no fixed product limit on the number of Level 2 accounts; provider
+quotas and app restrictions still apply. The hierarchy is a management model
+inside our ecosystem, not a grant of inherited rights in Meta. Associating a
+primary profile and several secondary pages in Accounts Center does not
+automatically authorize any of their API operations. A particular provider
+profile can be represented as the personal profile or a managed account,
+but verification is identical in either case. No promotion of a Level 2
+account to a personal identity, automatic ownership transfer, or cross-profile
+publication fallback is implied. Shared managerial access is an independently
+audited grant, not a second Level 1 owner identity for the page.
+
 ## Ownership
 
 - AIS remains the human identity authority. Use the existing OIDC authorization
