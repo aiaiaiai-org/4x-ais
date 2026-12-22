@@ -49,7 +49,8 @@ management of one profile is not built.
 3. The person picks and approves the profile on Threads' own screen.
 4. AIS exchanges the code on the server and asks Threads who that is
    (`/v1.0/me`, `id` and `username`). An id sent by the browser is never used.
-5. AIS **drops the token**. It is not stored, logged or passed on.
+5. AIS **drops the token**. It only proves who holds the profile, and is not
+   stored, logged or passed on. Publishing will need its own consent and token.
 6. AIS shows the handle. Only the person's confirmation ties the profile, as
    main or managed.
 
@@ -107,8 +108,10 @@ here, permissions included, works without a new secret.
 
 - [ ] **Publishing credentials.** A permission is not a token. Publishing needs
   `threads_content_publish`, a long-lived token and its renewal, encrypted in
-  Hub's credential boundary, never in AIS. The app id used there must be the one
-  AIS used, or the account ids do not match.
+  AIS: the target vault for them (owner decision, Prism Hub #116). Hub passes
+  Prism Publish alone a bounded, protected credential for one operation; no raw
+  token reaches a product or Hub's storage. It must come from the same Threads
+  app id, or the account ids do not match.
 - [ ] **Instagram.** A separate login, app credentials and permissions, for
   professional accounts only. Verify them against Meta's documentation first.
 - [ ] Meta's deauthorize and data-deletion callbacks, which app review may ask
