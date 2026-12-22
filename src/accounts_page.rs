@@ -52,7 +52,7 @@ pub(crate) struct Overview<'a> {
     pub(crate) pub_dress: &'a str,
     pub(crate) csrf: &'a str,
     pub(crate) profiles: &'a [ConnectedProfile],
-    pub(crate) pending: Option<&'a VerifiedProfile>,
+    pub(crate) pending: Option<(&'a VerifiedProfile, &'a str)>,
     pub(crate) can_connect: bool,
     /// (client id, name) of the products that may be let publish.
     pub(crate) products: &'a [(&'a str, &'a str)],
@@ -134,7 +134,7 @@ fn action(csrf: &str, path: &str, fields: &[(&str, &str)], label: &str) -> Strin
     )
 }
 
-fn confirmation(view: &Overview<'_>, profile: &VerifiedProfile, uk: bool) -> String {
+fn confirmation(view: &Overview<'_>, profile: &VerifiedProfile, proof: &str, uk: bool) -> String {
     let has_main = view
         .profiles
         .iter()
@@ -167,9 +167,19 @@ fn confirmation(view: &Overview<'_>, profile: &VerifiedProfile, uk: bool) -> Str
     let cancel = if uk { "Скасувати" } else { "Cancel" };
     let mut content = format!("<section class=\"profile\"><h2>{}</h2>", escape(&question));
     if !has_main {
-        content += &action(view.csrf, "confirm", &[("level", "main")], main);
+        content += &action(
+            view.csrf,
+            "confirm",
+            &[("level", "main"), ("proof", proof)],
+            main,
+        );
     }
-    content += &action(view.csrf, "confirm", &[("level", "managed")], managed);
+    content += &action(
+        view.csrf,
+        "confirm",
+        &[("level", "managed"), ("proof", proof)],
+        managed,
+    );
     content += &action(view.csrf, "cancel", &[], cancel);
     content + "</section>"
 }
@@ -234,8 +244,8 @@ pub(crate) fn overview(view: &Overview<'_>, status: StatusCode) -> Response {
     if let Some(notice) = view.notice {
         content += &alert(notice.text(uk));
     }
-    if let Some(profile) = view.pending {
-        content += &confirmation(view, profile, uk);
+    if let Some((profile, proof)) = view.pending {
+        content += &confirmation(view, profile, proof, uk);
     }
     for profile in view.profiles {
         content += &profile_card(view, profile, uk);

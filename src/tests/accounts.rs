@@ -134,6 +134,14 @@ impl World {
         let csrf = hidden(&page.body, "csrf");
         let mut fields = fields.to_vec();
         fields.push(("csrf", &csrf));
+        let proof = if path == "confirm" && page.body.contains("name=\"proof\"") {
+            hidden(&page.body, "proof")
+        } else {
+            String::new()
+        };
+        if path == "confirm" && !fields.iter().any(|(key, _)| *key == "proof") {
+            fields.push(("proof", &proof));
+        }
         send(
             &self.app,
             post_form(&format!("/accounts/{path}"), &person.cookie, &fields),
@@ -354,6 +362,31 @@ async fn a_callback_is_spent_once_in_its_own_session_and_stores_nothing_by_itsel
         let reply = world.consent(&sky, code).await;
         assert_eq!(reply.status, StatusCode::BAD_GATEWAY, "{code}");
     }
+}
+
+#[tokio::test]
+async fn a_stale_confirmation_cannot_connect_a_different_profile() {
+    let world = World::new().await;
+    register_cell(&world.app, "0", "sky").await;
+    let sky = world.sign_in("0x0sky").await;
+    world.consent(&sky, "1.sky").await;
+    let page = world.visit(&sky, "/accounts").await;
+    let stale = hidden(&page.body, "proof");
+
+    world.consent(&sky, "2.brand").await;
+    let page = world.visit(&sky, "/accounts").await;
+    assert!(page.body.contains("@brand"));
+    assert_ne!(hidden(&page.body, "proof"), stale);
+    world
+        .act(&sky, "confirm", &[("level", "main"), ("proof", &stale)])
+        .await;
+    assert!(world.profiles("0x0sky").await.is_empty());
+
+    world.act(&sky, "confirm", &[("level", "managed")]).await;
+    let held = world.profiles("0x0sky").await;
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].username, "brand");
+    assert_eq!(held[0].level, ProfileLevel::Managed);
 }
 
 #[tokio::test]

@@ -87,7 +87,8 @@ struct Session {
 enum ConnectStep {
     Idle,
     Redirected { state: String, expires_at: u64 },
-    Verified(VerifiedProfile),
+    Exchanging(String),
+    Verified { profile: VerifiedProfile, proof: String },
 }
 
 impl Accounts {
@@ -200,7 +201,7 @@ async fn overview(
         }
     };
     let pending = match &session.step {
-        ConnectStep::Verified(profile) => Some(profile),
+        ConnectStep::Verified { profile, proof } => Some((profile, proof.as_str())),
         _ => None,
     };
     accounts_page::overview(
@@ -329,6 +330,8 @@ pub(super) struct ActionForm {
     allow: String,
     #[serde(default)]
     level: String,
+    #[serde(default)]
+    proof: String,
 }
 
 /// The session behind a posted form, when the form came from its own page.
@@ -434,7 +437,7 @@ pub(super) async fn threads_callback(
             let ours = matches!(&session.step, ConnectStep::Redirected { state, expires_at }
                 if *expires_at > now && same(state, &supplied));
             ours.then(|| {
-                session.step = ConnectStep::Idle;
+                session.step = ConnectStep::Exchanging(supplied.clone());
                 session.clone()
             })
         })
@@ -455,6 +458,11 @@ pub(super) async fn threads_callback(
         _ => None,
     };
     let Some(profile) = verified else {
+        state.accounts.with(&headers, super::now(), |session| {
+            if matches!(&session.step, ConnectStep::Exchanging(state) if same(state, &supplied)) {
+                session.step = ConnectStep::Idle;
+            }
+        });
         return overview(
             &state,
             language,
@@ -464,10 +472,18 @@ pub(super) async fn threads_callback(
         )
         .await;
     };
+    let Some(proof) = random_token(32) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     let kept = state.accounts.with(&headers, super::now(), |session| {
-        session.step = ConnectStep::Verified(profile);
+        if matches!(&session.step, ConnectStep::Exchanging(state) if same(state, &supplied)) {
+            session.step = ConnectStep::Verified { profile, proof };
+            true
+        } else {
+            false
+        }
     });
-    if kept.is_none() {
+    if kept != Some(true) {
         return sign_in(
             language,
             StatusCode::BAD_REQUEST,
@@ -579,10 +595,16 @@ pub(super) async fn confirm(
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
     let step = state.accounts.with(&headers, now, |session| {
-        std::mem::replace(&mut session.step, ConnectStep::Idle)
+        let current = matches!(&session.step, ConnectStep::Verified { proof, .. }
+            if same(proof, &form.proof));
+        if current {
+            Some(std::mem::replace(&mut session.step, ConnectStep::Idle))
+        } else {
+            None
+        }
     });
     session.step = ConnectStep::Idle;
-    let Some(ConnectStep::Verified(profile)) = step else {
+    let Some(Some(ConnectStep::Verified { profile, .. })) = step else {
         return redirect(PAGE);
     };
     let config = &state.config;
