@@ -14,14 +14,14 @@ authorized Instagram and Threads profiles and manage them in one account
 surface. One person is not one provider profile. Connecting a profile must
 neither create a second AIS person nor authorize an automatic publication.
 The first pilot is one owner with a primary personal profile and two
-independent trading profiles, with one explicitly selected publication target.
+independent managed profiles.
 
 ## Two-level account model
 
 | Level | Meaning | Relationships and authority |
 | --- | --- | --- |
 | Level 1 — personal | A real person represented by one AIS Identity; may designate a principal personal Meta profile. | One per person; signs in through AIS. Owns or explicitly manages zero or many Level 2 accounts. Primary social handle is presentation, not the AIS key. |
-| Level 2 — managed profile | Public page, trading brand, thematic profile, project/public community account, or other social publishing destination. | Many per Level 1 owner; each has its own stable provider identity, consent, scopes, lifecycle and optional channel. Not a new AIS human identity, password or automatic sign-in credential. |
+| Level 2 — managed profile | Public page, brand, thematic profile, project/public community account, or other social publishing destination. | Many per Level 1 owner; each has its own stable provider identity, consent, scopes, lifecycle and optional channel. Not a new AIS human identity, password or automatic sign-in credential. |
 
 There is no fixed product limit on the number of Level 2 accounts; provider
 quotas and app restrictions still apply. The hierarchy is a management model
@@ -48,7 +48,7 @@ audited grant, not a second Level 1 owner identity for the page.
   mapping/migration, not automatic merging by display name or handle.
 - Prism Publish owns the provider adapter and deterministic execution; it has
   an existing official Threads text adapter. Prism Porter formats approved
-  artifacts into platform-specific text without changing their financial facts.
+  artifacts into platform-specific text without changing their source facts.
 - AIS may show linked profile metadata and connection state from an authorized
   Hub projection, or link to the product-managed connection surface.
   This is not new AIS storage for provider publishing tokens or product
@@ -109,31 +109,6 @@ Confirm permissions, token lifecycle, app mode/review and identifier scope
 against the live official Meta documentation when implementing. Keep all
 automatic publication switches off by default.
 
-## First publishing use case: 0xda-market → Threads
-
-After connection acceptance, implement a separate, opt-in publication rule.
-Trading Lab / Market must produce a verified final outcome for the owner's
-own explicitly accepted trade (not a watched trader's result). Eligible
-records are closed, owner-scoped, net profitable above 5%; use a documented
-return denominator (for example realized net PnL divided by committed margin
-for a margined trade), explicit fees/funding coverage, source and finality.
-Exclude missing or ambiguous evidence. Simulated and realized outcomes remain
-distinct; never describe a simulated return as realized money. Publish selected
-successful cases, not a claim about the return of the whole portfolio.
-Keep complete performance internally, without presenting filtered successes
-as representative. The post may contain instrument, side, result, relevant
-time and an optional link; omit balances, private identities and exchange
-credentials unless deliberately authorized.
-
-The producer emits a versioned event with immutable trade/close identity
-and financial fields. Porter renders the channel variant deterministically
-within Threads' text limit. Hub validates owner and selected channel,
-deduplicates on trade close + destination + presentation version and stores
-the result. Prism Publish performs preflight, then provider dispatch only
-when explicitly enabled. If a final publish returns `outcome_unknown`, reconcile
-the actual provider post before any retry. The same signal is not sent to
-another profile by fallback.
-
 ## Implementation slices and acceptance
 
 - [ ] Document/agree the AIS human subject and Hub account-access contract;
@@ -149,12 +124,9 @@ another profile by fallback.
   Run a no-publish validation before an explicitly approved live test.
 - [ ] Add separate Instagram OAuth and capability handling; show ineligibility
   for nonprofessional profiles rather than granting imaginary publishing access.
-- [ ] Add the owner-approved Market outcome artifact, Porter rendering and
-  Hub's durable publication ledger; test losing, exactly 5%, missing fee data,
-  duplicate and ambiguous outcomes with no live network writes.
-- [ ] Select one real destination and approve the first text and live test.
-  Validate receipt and post URL; only then separately enable bounded automation
-  and provide a per-channel pause switch.
+- [ ] Verify the generic Prism channel connection via a no-publish validation.
+  Any product-specific publication feature, content rule and activation remain
+  outside AIS.
 
 ## References
 
