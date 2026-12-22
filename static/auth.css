@@ -640,3 +640,23 @@ body.world-0x1 .ecosystem-auth-panel .world-origin svg {
   grid-template-columns: repeat(4, 1fr);
   gap: 0.25rem;
 }
+
+/* The connected profiles page. */
+.ecosystem-auth-panel .profile {
+  display: grid;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.ecosystem-auth-panel .profile h2,
+.ecosystem-auth-panel .profile .identity-status {
+  margin: 0;
+}
+
+.ecosystem-auth-panel .profile h2 {
+  font-size: 1.1rem;
+}
+
+.ecosystem-auth-panel .profile-action button {
+  width: 100%;
+}

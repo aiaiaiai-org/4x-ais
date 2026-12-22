@@ -64,6 +64,20 @@ person sets a password. Existing AIS links support provider sign-in directly.
 The relying client receives the usual PKCE authorization code. The 0x1
 activation approval remains part of the product session.
 
+## Connected profiles
+
+`/accounts` lets a person tie Threads profiles to their identity and permit
+products to publish to them ([design](meta-connected-profiles.md)). Configure
+both or neither; without them the page works and offers nothing to connect.
+
+| Name | Secret | Meaning |
+| --- | --- | --- |
+| `AIS_THREADS_APP_ID` | no | The Threads app id from the Meta App Dashboard. Account ids are scoped to it, so another app means connecting again. |
+| `AIS_THREADS_APP_SECRET` | yes | Its secret. Threads requires it for the code exchange. |
+
+Register the exact callback
+`https://auth.aiaiaiai.org/accounts/threads/callback` in that app.
+
 ## Clients
 
 ```json
@@ -153,6 +167,10 @@ activation approval remains part of the product session.
 - **`events_uri`** (optional, a normalized https URL) is where AIS delivers
   security events about the client's people. A client without one is not
   told. See "Security events" below.
+- **`publication`** (optional) is the client's part in publishing to connected
+  profiles. A `producer` can be permitted, per profile, by the person. A
+  `router` is told of every permission; it needs an `events_uri`, and no
+  redirect URI, key or secret.
 - **`entry`** (optional) gives the client its own human-facing page on the
   issuer: `{"path": "market", "aliases": ["0xda-market"], "start_uri": "https://…"}`.
   `/<path>` follows the rules of the 0x1 entry (docs/service-design.md): the
@@ -195,6 +213,7 @@ exactly one type:
 | Type | Meaning |
 | --- | --- |
 | `https://aiaiaiai.org/secevent/password-changed` | The person changed the password. |
+| `https://aiaiaiai.org/secevent/profile-permission` | The person let a product publish to a profile, or stopped it. Goes to `router` clients only ([contract](meta-connected-profiles.md#permission)). |
 
 The event is written to `security_event_outbox` with the change. It is
 delivered by `POST` to `events_uri` with `Content-Type: application/secevent+jwt`,
@@ -213,7 +232,7 @@ least once; the client acts once per `jti`. The 0x1 client is
 ## What the service does not do yet
 
 - the one-time prefix change on first entry into a `cell` product;
-- provider sign-in (Telegram, Discord, GitHub) and connected accounts;
+- provider sign-in with GitHub, and connecting a sign-in provider to an existing identity;
 - an issuer session across products: every product sign-in asks for the
   password, which a password manager fills;
 - the change-event outbox for renames, prefix changes and deletion (password

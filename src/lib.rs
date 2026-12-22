@@ -4,6 +4,7 @@
 //! aiaiaiai AIS: the one sign-in origin for every product
 //! (`docs/service-design.md`).
 
+mod accounts_page;
 pub mod config;
 pub mod crypto;
 pub mod family;

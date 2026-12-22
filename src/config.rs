@@ -78,6 +78,20 @@ struct ClientRecord {
     /// The client's own entry page on the issuer (docs/runtime.md).
     #[serde(default)]
     entry: Option<EntryRecord>,
+    /// The client's part in publishing to connected profiles.
+    #[serde(default)]
+    publication: Option<Publication>,
+}
+
+/// What a client does with the profiles people connect
+/// (docs/meta-connected-profiles.md).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Publication {
+    /// Asks for its content to be published: a person may let it, per profile.
+    Producer,
+    /// Carries publications out: it is told of every permission.
+    Router,
 }
 
 #[derive(Deserialize)]
@@ -133,6 +147,8 @@ pub struct Client {
     pub telegram_bot: Option<String>,
     /// The client's own human-facing entry on the issuer, when it has one.
     pub entry: Option<Entry>,
+    /// The client's part in publishing to connected profiles, if any.
+    pub publication: Option<Publication>,
 }
 
 /// A product-scoped entry: `/<path>` on the issuer, pinned to one client.
@@ -150,6 +166,7 @@ pub struct Entry {
 /// Paths the issuer serves itself; no entry may take them.
 const RESERVED_ENTRY_PATHS: &[&str] = &[
     "0x1",
+    "accounts",
     "authorize",
     "token",
     "password",
@@ -168,6 +185,7 @@ pub struct Config {
     pub password_pepper: Vec<u8>,
     pub clients: HashMap<String, Client>,
     pub(crate) provider_clients: crate::issuer::provider::ProviderClients,
+    pub(crate) threads_app: Option<crate::issuer::accounts::ThreadsApp>,
     pub database_url: String,
     pub bind: std::net::SocketAddr,
 }
@@ -211,6 +229,7 @@ impl Config {
             password_pepper,
             clients,
             provider_clients: crate::issuer::provider::ProviderClients::from_lookup(&get)?,
+            threads_app: crate::issuer::accounts::ThreadsApp::from_lookup(&get)?,
             database_url,
             bind,
         })
@@ -322,8 +341,13 @@ impl TryFrom<ClientRecord> for Client {
         if record.name.trim().is_empty() || record.name.len() > 64 {
             return Err(format!("{id}: name must be 1-64 bytes"));
         }
+        // A router learns of permissions only through its events.
+        let routes = record.publication == Some(Publication::Router);
+        if routes && record.events_uri.is_none() {
+            return Err(format!("{id}: a publication router needs an events_uri"));
+        }
         // A product that only speaks to other products signs nobody in.
-        if record.redirect_uris.is_empty() && record.product.is_none() {
+        if record.redirect_uris.is_empty() && record.product.is_none() && !routes {
             return Err(format!("{id}: at least one redirect URI is required"));
         }
         for uri in &record.redirect_uris {
@@ -403,6 +427,7 @@ impl TryFrom<ClientRecord> for Client {
             events_uri,
             telegram_bot: record.telegram_bot,
             entry,
+            publication: record.publication,
         })
     }
 }

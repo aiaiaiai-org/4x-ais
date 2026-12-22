@@ -125,6 +125,44 @@ CREATE TABLE IF NOT EXISTS discord_links (
     subject BLOB PRIMARY KEY NOT NULL REFERENCES identities(subject),
     discord_id TEXT NOT NULL UNIQUE
 ) STRICT;
+
+-- Social profiles a person proved to hold (docs/meta-connected-profiles.md).
+-- An account id is the provider's, and scoped to the provider app that read
+-- it. Level 1 is the person's own main profile, at most one; level 2 is a
+-- managed one. No provider token is ever kept here.
+CREATE TABLE IF NOT EXISTS connected_profiles (
+    id TEXT PRIMARY KEY NOT NULL,
+    subject BLOB NOT NULL REFERENCES identities(subject),
+    provider TEXT NOT NULL CHECK (provider IN ('threads')),
+    app_id TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    username TEXT NOT NULL,
+    level INTEGER NOT NULL CHECK (level IN (1, 2)),
+    connected_at INTEGER NOT NULL CHECK (connected_at >= 0),
+    UNIQUE (provider, app_id, account_id)
+) STRICT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS connected_profiles_one_main
+ON connected_profiles (subject) WHERE level = 1;
+
+CREATE INDEX IF NOT EXISTS connected_profiles_subject
+ON connected_profiles (subject);
+
+-- Which product may publish to which profile. Absent means no.
+CREATE TABLE IF NOT EXISTS profile_permissions (
+    profile_id TEXT NOT NULL REFERENCES connected_profiles(id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL,
+    allowed_at INTEGER NOT NULL CHECK (allowed_at >= 0),
+    PRIMARY KEY (profile_id, client_id)
+) STRICT;
+
+-- One counter for every permission change ever made, so its reader can order
+-- events that arrive late.
+CREATE TABLE IF NOT EXISTS profile_revision (
+    one INTEGER PRIMARY KEY NOT NULL CHECK (one = 1),
+    value INTEGER NOT NULL CHECK (value >= 0)
+) STRICT;
+INSERT OR IGNORE INTO profile_revision (one, value) VALUES (1, 0);
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -272,6 +310,161 @@ async fn ensure_priv_id(
     stored
         .try_into()
         .map_err(|_| sqlx::Error::Protocol("stored Bond priv_id is invalid".into()).into())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProfileProvider {
+    Threads,
+}
+
+impl ProfileProvider {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Threads => "threads",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Threads => "Threads",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProfileLevel {
+    Main,
+    Managed,
+}
+
+/// A profile as its provider named it, after the holder's own consent there.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerifiedProfile {
+    pub provider: ProfileProvider,
+    pub app_id: String,
+    pub account_id: String,
+    pub username: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectedProfile {
+    pub id: String,
+    pub provider: ProfileProvider,
+    pub account_id: String,
+    pub username: String,
+    pub level: ProfileLevel,
+    /// The products let publish to it.
+    pub products: Vec<String>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum ConnectOutcome {
+    Connected,
+    /// Another person holds this connection; it never moves silently.
+    SomeoneElses,
+    /// The person already has a main profile.
+    MainTaken,
+}
+
+/// One permission as it now stands.
+#[derive(Debug)]
+pub struct PermissionChange<'a> {
+    pub profile: &'a VerifiedProfile,
+    pub product: &'a str,
+    pub allowed: bool,
+    pub revision: i64,
+}
+
+/// Signs the events that tell of a change. It runs inside the transaction of
+/// the change, so neither is kept without the other.
+pub type SignChange<'a> =
+    dyn Fn(&PermissionChange<'_>) -> Option<Vec<OutboxEvent>> + Send + Sync + 'a;
+
+async fn queue_events(
+    connection: &mut sqlx::SqliteConnection,
+    events: &[OutboxEvent],
+    now: i64,
+) -> Result<(), StoreError> {
+    for event in events {
+        sqlx::query(
+            "INSERT INTO security_event_outbox \
+             (client_id, jti, token, next_attempt_at, created_at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&event.client_id)
+        .bind(&event.jti)
+        .bind(&event.token)
+        .bind(now)
+        .bind(now)
+        .execute(&mut *connection)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn tell_permission(
+    connection: &mut sqlx::SqliteConnection,
+    profile: &VerifiedProfile,
+    product: &str,
+    allowed: bool,
+    now: i64,
+    sign: &SignChange<'_>,
+) -> Result<(), StoreError> {
+    let revision: i64 =
+        sqlx::query_scalar("UPDATE profile_revision SET value = value + 1 RETURNING value")
+            .fetch_one(&mut *connection)
+            .await?;
+    let events = sign(&PermissionChange {
+        profile,
+        product,
+        allowed,
+        revision,
+    })
+    .ok_or(StoreError::Entropy)?;
+    queue_events(connection, &events, now).await
+}
+
+async fn permitted_products(
+    connection: &mut sqlx::SqliteConnection,
+    profile_id: &str,
+) -> Result<Vec<String>, StoreError> {
+    Ok(sqlx::query_scalar(
+        "SELECT client_id FROM profile_permissions WHERE profile_id = ? ORDER BY client_id",
+    )
+    .bind(profile_id)
+    .fetch_all(&mut *connection)
+    .await?)
+}
+
+fn stored_provider(value: &str) -> Result<ProfileProvider, StoreError> {
+    match value {
+        "threads" => Ok(ProfileProvider::Threads),
+        _ => Err(sqlx::Error::Protocol("stored profile provider is unknown".into()).into()),
+    }
+}
+
+/// The person's own profile by its id here, or `None` for anyone else's.
+async fn owned_profile(
+    connection: &mut sqlx::SqliteConnection,
+    subject: &[u8; 32],
+    id: &str,
+) -> Result<Option<VerifiedProfile>, StoreError> {
+    let row = sqlx::query(
+        "SELECT provider, app_id, account_id, username FROM connected_profiles \
+         WHERE id = ? AND subject = ?",
+    )
+    .bind(id)
+    .bind(subject.as_slice())
+    .fetch_optional(&mut *connection)
+    .await?;
+    row.map(|row| {
+        Ok(VerifiedProfile {
+            provider: stored_provider(row.try_get("provider")?)?,
+            app_id: row.try_get("app_id")?,
+            account_id: row.try_get("account_id")?,
+            username: row.try_get("username")?,
+        })
+    })
+    .transpose()
 }
 
 /// A signed security event for one client, to queue with a change.
@@ -612,19 +805,7 @@ impl Store {
         if !changed {
             return Ok(false);
         }
-        for event in events {
-            sqlx::query(
-                "INSERT INTO security_event_outbox \
-                 (client_id, jti, token, next_attempt_at, created_at) VALUES (?, ?, ?, ?, ?)",
-            )
-            .bind(&event.client_id)
-            .bind(&event.jti)
-            .bind(&event.token)
-            .bind(now)
-            .bind(now)
-            .execute(&mut *transaction)
-            .await?;
-        }
+        queue_events(&mut transaction, events, now).await?;
         transaction.commit().await?;
         Ok(true)
     }
@@ -673,6 +854,174 @@ impl Store {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// The person's profiles, the main one first.
+    pub async fn connected_profiles(
+        &self,
+        subject: &[u8; 32],
+    ) -> Result<Vec<ConnectedProfile>, StoreError> {
+        let mut connection = self.pool.acquire().await?;
+        let rows = sqlx::query(
+            "SELECT id, provider, account_id, username, level FROM connected_profiles \
+             WHERE subject = ? ORDER BY level, connected_at, id",
+        )
+        .bind(subject.as_slice())
+        .fetch_all(&mut *connection)
+        .await?;
+        let mut profiles = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            profiles.push(ConnectedProfile {
+                products: permitted_products(&mut connection, &id).await?,
+                provider: stored_provider(row.try_get("provider")?)?,
+                account_id: row.try_get("account_id")?,
+                username: row.try_get("username")?,
+                level: if row.try_get::<i64, _>("level")? == 1 {
+                    ProfileLevel::Main
+                } else {
+                    ProfileLevel::Managed
+                },
+                id,
+            });
+        }
+        Ok(profiles)
+    }
+
+    /// Ties a verified profile to the person. Connecting the same one again
+    /// refreshes its handle and level and keeps its permissions.
+    pub async fn connect_profile(
+        &self,
+        subject: &[u8; 32],
+        profile: &VerifiedProfile,
+        level: ProfileLevel,
+        now: u64,
+        sign: &SignChange<'_>,
+    ) -> Result<ConnectOutcome, StoreError> {
+        let now = clock(now)?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let held: Option<(String, Vec<u8>, String)> = sqlx::query_as(
+            "SELECT id, subject, username FROM connected_profiles \
+             WHERE provider = ? AND app_id = ? AND account_id = ?",
+        )
+        .bind(profile.provider.id())
+        .bind(&profile.app_id)
+        .bind(&profile.account_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if held.as_ref().is_some_and(|(_, owner, _)| owner != subject) {
+            return Ok(ConnectOutcome::SomeoneElses);
+        }
+        let known = held.as_ref().map_or("", |(id, _, _)| id.as_str());
+        let other_main: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM connected_profiles \
+             WHERE subject = ? AND level = 1 AND id <> ?)",
+        )
+        .bind(subject.as_slice())
+        .bind(known)
+        .fetch_one(&mut *tx)
+        .await?;
+        if level == ProfileLevel::Main && other_main {
+            return Ok(ConnectOutcome::MainTaken);
+        }
+        let level = match level {
+            ProfileLevel::Main => 1_i64,
+            ProfileLevel::Managed => 2,
+        };
+        if let Some((id, _, username)) = held {
+            sqlx::query("UPDATE connected_profiles SET username = ?, level = ? WHERE id = ?")
+                .bind(&profile.username)
+                .bind(level)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+            if username != profile.username {
+                for product in permitted_products(&mut tx, &id).await? {
+                    tell_permission(&mut tx, profile, &product, true, now, sign).await?;
+                }
+            }
+        } else {
+            let id = crate::crypto::random_token(16).ok_or(StoreError::Entropy)?;
+            sqlx::query(
+                "INSERT INTO connected_profiles \
+                 (id, subject, provider, app_id, account_id, username, level, connected_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(subject.as_slice())
+            .bind(profile.provider.id())
+            .bind(&profile.app_id)
+            .bind(&profile.account_id)
+            .bind(&profile.username)
+            .bind(level)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(ConnectOutcome::Connected)
+    }
+
+    /// Lets a product publish to the person's profile, or stops it. Answers
+    /// whether the profile is theirs. A repeat changes nothing and tells
+    /// nobody.
+    pub async fn set_profile_permission(
+        &self,
+        subject: &[u8; 32],
+        profile_id: &str,
+        product: &str,
+        allowed: bool,
+        now: u64,
+        sign: &SignChange<'_>,
+    ) -> Result<bool, StoreError> {
+        let now = clock(now)?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let Some(profile) = owned_profile(&mut tx, subject, profile_id).await? else {
+            return Ok(false);
+        };
+        let change = if allowed {
+            sqlx::query(
+                "INSERT OR IGNORE INTO profile_permissions (profile_id, client_id, allowed_at) \
+                 VALUES (?, ?, ?)",
+            )
+            .bind(profile_id)
+            .bind(product)
+            .bind(now)
+        } else {
+            sqlx::query("DELETE FROM profile_permissions WHERE profile_id = ? AND client_id = ?")
+                .bind(profile_id)
+                .bind(product)
+        };
+        if change.execute(&mut *tx).await?.rows_affected() == 1 {
+            tell_permission(&mut tx, &profile, product, allowed, now, sign).await?;
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Unties the person's profile, taking back every permission on it first.
+    /// Answers whether the profile was theirs.
+    pub async fn disconnect_profile(
+        &self,
+        subject: &[u8; 32],
+        profile_id: &str,
+        now: u64,
+        sign: &SignChange<'_>,
+    ) -> Result<bool, StoreError> {
+        let now = clock(now)?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let Some(profile) = owned_profile(&mut tx, subject, profile_id).await? else {
+            return Ok(false);
+        };
+        for product in permitted_products(&mut tx, profile_id).await? {
+            tell_permission(&mut tx, &profile, &product, false, now, sign).await?;
+        }
+        sqlx::query("DELETE FROM connected_profiles WHERE id = ?")
+            .bind(profile_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// Remembers the pairwise subject a client was given for a person.

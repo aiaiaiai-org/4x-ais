@@ -5,6 +5,7 @@
 //! PKCE (S256 only), a pairwise `sub` per client and EdDSA `id_token`s. The
 //! token contract is the one `nilx-one/core`'s `aiaiaiai_sign_in` verifies.
 
+pub(crate) mod accounts;
 pub(crate) mod provider;
 
 use std::{
@@ -94,22 +95,45 @@ pub(crate) struct AppState {
     // person signs in again.
     codes: Arc<Mutex<HashMap<[u8; 32], PendingCode>>>,
     providers: provider::ProviderFlows,
+    accounts: accounts::Accounts,
     events: crate::security_events::EventSender,
 }
 
 pub fn router(config: Config, store: Store) -> Router {
-    router_with_providers(config, store, provider::ProviderFlows::new())
+    router_with(
+        config,
+        store,
+        provider::ProviderFlows::new(),
+        accounts::Accounts::new(),
+    )
 }
 
 #[cfg(test)]
 pub(crate) fn router_for_provider_test(config: Config, store: Store) -> Router {
-    router_with_providers(config, store, provider::ProviderFlows::for_test())
+    router_with(
+        config,
+        store,
+        provider::ProviderFlows::for_test(),
+        accounts::Accounts::new(),
+    )
 }
 
-fn router_with_providers(
+/// The service with Threads answering at `threads_api`.
+#[cfg(test)]
+pub(crate) fn router_for_accounts_test(config: Config, store: Store, threads_api: &str) -> Router {
+    router_with(
+        config,
+        store,
+        provider::ProviderFlows::new(),
+        accounts::Accounts::with_threads_api(threads_api),
+    )
+}
+
+fn router_with(
     config: Config,
     store: Store,
     providers: provider::ProviderFlows,
+    accounts: accounts::Accounts,
 ) -> Router {
     let passwords = PasswordEngine::new(&config.password_pepper);
     let dummy_hash = passwords
@@ -126,6 +150,7 @@ fn router_with_providers(
         dummy_hash: Arc::from(dummy_hash),
         codes: Arc::default(),
         providers,
+        accounts,
     };
     Router::new()
         .route("/", get(|| async { page::landing() }))
@@ -140,6 +165,18 @@ fn router_with_providers(
         .route("/0x1", get(one_entry))
         .route("/0x1/provider/{provider}/callback", get(provider::callback))
         .route("/password", get(password_form).post(change_password))
+        .route("/accounts", get(accounts::show))
+        .route("/accounts/session", post(accounts::open_session))
+        .route("/accounts/sign-out", post(accounts::close_session))
+        .route("/accounts/threads/start", get(accounts::start_threads))
+        .route(
+            "/accounts/threads/callback",
+            get(accounts::threads_callback),
+        )
+        .route("/accounts/confirm", post(accounts::confirm))
+        .route("/accounts/cancel", post(accounts::cancel))
+        .route("/accounts/permission", post(accounts::permission))
+        .route("/accounts/disconnect", post(accounts::disconnect))
         .route("/{entry}", get(client_entry))
         .route("/0x1/telegram/result", get(telegram_result))
         .route("/token", post(token))
@@ -1616,6 +1653,80 @@ async fn password_form(
     )
 }
 
+/// Why a password did not prove the person, and the address to show again.
+struct PasswordRefusal {
+    status: StatusCode,
+    message: Message,
+    address: String,
+}
+
+/// Proves a person by address and password, under the sign-in limits. Every
+/// form that takes a password outside a product sign-in goes through here.
+async fn check_password(
+    state: &AppState,
+    headers: &HeaderMap,
+    pub_dress: &str,
+    password: &str,
+    now: u64,
+) -> Result<Identity, PasswordRefusal> {
+    let refuse = |status, message, address: &str| PasswordRefusal {
+        status,
+        message,
+        address: address.to_owned(),
+    };
+    let Some((pub_dress, label)) = PubDress::from_str(pub_dress.trim())
+        .ok()
+        .and_then(|address| {
+            let label = PubDressLabel::stem(&address).ok()?.as_str().to_owned();
+            Some((address, label))
+        })
+    else {
+        return Err(refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Message::InvalidAddress,
+            "",
+        ));
+    };
+    let address = pub_dress.as_str();
+    let source_key = format!("auth:source:{}", request_source(headers));
+    let address_key = format!("auth:address:{label}");
+    if !state.limiter.allow(&source_key, now, 20, 15 * 60)
+        || !state.limiter.allow(&address_key, now, 10, 15 * 60)
+        || !state.limiter.allow("auth:global", now, 2_000, 60)
+    {
+        return Err(refuse(
+            StatusCode::TOO_MANY_REQUESTS,
+            Message::RateLimited,
+            address,
+        ));
+    }
+    let Ok(identity) = state.store.find(&pub_dress).await else {
+        return Err(refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Message::Unavailable,
+            address,
+        ));
+    };
+    // The same Argon2 work whether or not the address exists.
+    let hash = identity.as_ref().map_or_else(
+        || state.dummy_hash.to_string(),
+        |identity| identity.password_hash.clone(),
+    );
+    let (password, engine) = (password.to_owned(), state.passwords.clone());
+    let matches = tokio::task::spawn_blocking(move || engine.verify(&password, &hash))
+        .await
+        .unwrap_or(false);
+    let Some(identity) = identity.filter(|_| matches) else {
+        return Err(refuse(
+            StatusCode::UNAUTHORIZED,
+            Message::InvalidCredentials,
+            address,
+        ));
+    };
+    state.limiter.clear(&address_key);
+    Ok(identity)
+}
+
 /// `POST /password`: proves the current password, stores the new one, and
 /// queues a password-change event for every client that knows the person,
 /// in one transaction. The sign-in limits apply, keyed the same way, so this
@@ -1639,61 +1750,14 @@ async fn change_password(
             page::PasswordStep::Form { pub_dress: address },
         )
     };
-    let Some((pub_dress, label)) =
-        PubDress::from_str(form.pub_dress.trim())
-            .ok()
-            .and_then(|address| {
-                let label = PubDressLabel::stem(&address).ok()?.as_str().to_owned();
-                Some((address, label))
-            })
-    else {
-        return render(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Some(Message::InvalidAddress),
-            "",
-        );
-    };
-    let address = pub_dress.as_str().to_owned();
-    let source_key = format!("auth:source:{}", request_source(&headers));
-    let address_key = format!("auth:address:{label}");
-    if !state.limiter.allow(&source_key, now, 20, 15 * 60)
-        || !state.limiter.allow(&address_key, now, 10, 15 * 60)
-        || !state.limiter.allow("auth:global", now, 2_000, 60)
-    {
-        return render(
-            StatusCode::TOO_MANY_REQUESTS,
-            Some(Message::RateLimited),
-            &address,
-        );
-    }
-    let identity = match state.store.find(&pub_dress).await {
-        Ok(value) => value,
-        Err(_) => {
-            return render(
-                StatusCode::SERVICE_UNAVAILABLE,
-                Some(Message::Unavailable),
-                &address,
-            );
-        }
-    };
-    // The same Argon2 work whether or not the address exists.
-    let hash = identity.as_ref().map_or_else(
-        || state.dummy_hash.to_string(),
-        |identity| identity.password_hash.clone(),
-    );
-    let (password, engine) = (form.password.clone(), state.passwords.clone());
-    let checked = hash.clone();
-    let matches = tokio::task::spawn_blocking(move || engine.verify(&password, &checked))
-        .await
-        .unwrap_or(false);
-    let Some(identity) = identity.filter(|_| matches) else {
-        return render(
-            StatusCode::UNAUTHORIZED,
-            Some(Message::InvalidCredentials),
-            &address,
-        );
-    };
-    state.limiter.clear(&address_key);
+    let identity =
+        match check_password(&state, &headers, &form.pub_dress, &form.password, now).await {
+            Ok(identity) => identity,
+            Err(refusal) => {
+                return render(refusal.status, Some(refusal.message), &refusal.address);
+            }
+        };
+    let (address, hash) = (identity.pub_dress.clone(), identity.password_hash.clone());
     if form.new_password != form.new_password_confirm {
         return render(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1783,6 +1847,7 @@ async fn change_password(
                     .pairwise_subject(&pending.client_id, &identity.subject)
         });
     }
+    state.accounts.forget(&identity.subject);
     let sender = state.events.clone();
     tokio::spawn(async move { sender.deliver_due(now).await });
     page::password_page(
