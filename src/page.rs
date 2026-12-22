@@ -712,7 +712,7 @@ pub const TELEGRAM_FORM_SCRIPT: &str = r#"(function () {
 /// The scripts a page carries. They also decide its `script-src`, so the
 /// markup and the CSP cannot disagree. Pages without a form carry none.
 #[derive(Clone, Copy, Default)]
-struct Scripts {
+pub(crate) struct Scripts {
     /// Telegram's Mini App SDK and the script that copies its initData.
     telegram: bool,
     /// The same-origin password-manager AutoFill script of the sign-in step.
@@ -749,7 +749,7 @@ impl Scripts {
     }
 }
 
-fn document(
+pub(crate) fn document(
     language: Language,
     world: World,
     status: StatusCode,

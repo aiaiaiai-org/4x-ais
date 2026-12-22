@@ -16,15 +16,17 @@ use std::{sync::Arc, time::Duration};
 use tracing::warn;
 
 use crate::{
-    config::Config,
-    crypto::{random_token, sign_jwt_typed},
-    store::{OutboxEvent, Store},
+    config::{Config, Publication},
+    crypto::{Keys, random_token, sign_jwt_typed},
+    store::{OutboxEvent, PermissionChange, Store},
 };
 
 /// The JWT `typ` of a security event.
 pub const TOKEN_TYPE: &str = "secevent+jwt";
 /// The person changed their password.
 pub const PASSWORD_CHANGED: &str = "https://aiaiaiai.org/secevent/password-changed";
+/// A person let a product publish to a connected profile, or stopped it.
+pub const PROFILE_PERMISSION: &str = "https://aiaiaiai.org/secevent/profile-permission";
 /// How long AIS keeps trying. Clients accept an event for seven days.
 pub const GIVE_UP_AFTER: u64 = 6 * 24 * 60 * 60;
 const FIRST_RETRY: u64 = 30;
@@ -58,6 +60,49 @@ pub fn password_changed(
         });
         events.push(OutboxEvent {
             client_id: client_id.clone(),
+            jti,
+            token: sign_jwt_typed(&config.signing_key, &config.key_id, TOKEN_TYPE, &claims),
+        });
+    }
+    Some(events)
+}
+
+/// One permission, told to every client that routes publications. `revision`
+/// grows with every change, so a late event never undoes a newer one.
+#[must_use]
+pub fn profile_permission(
+    config: &Config,
+    keys: &Keys,
+    subject: &[u8; 32],
+    change: &PermissionChange<'_>,
+    now: u64,
+) -> Option<Vec<OutboxEvent>> {
+    let mut events = Vec::new();
+    for client in config.clients.values() {
+        if client.publication != Some(Publication::Router) {
+            continue;
+        }
+        let jti = random_token(16)?;
+        let claims = serde_json::json!({
+            "iss": config.issuer_id(),
+            "aud": client.client_id,
+            "iat": now,
+            "jti": jti,
+            "sub": keys.pairwise_subject(&client.client_id, subject),
+            "events": { PROFILE_PERMISSION: {
+                "product": change.product,
+                "allowed": change.allowed,
+                "revision": change.revision,
+                "profile": {
+                    "provider": change.profile.provider.id(),
+                    "app_id": change.profile.app_id,
+                    "account_id": change.profile.account_id,
+                    "username": change.profile.username,
+                },
+            }},
+        });
+        events.push(OutboxEvent {
+            client_id: client.client_id.clone(),
             jti,
             token: sign_jwt_typed(&config.signing_key, &config.key_id, TOKEN_TYPE, &claims),
         });

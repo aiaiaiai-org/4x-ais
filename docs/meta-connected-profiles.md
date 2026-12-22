@@ -1,138 +1,131 @@
 <!-- © 2026 aiaiaiai · aiaiaiai.org -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-# Connected Meta profiles: AIS × Prism
+# Connected Meta profiles
 
-Status: product proposal / implementation TODO. No OAuth client, production
-credential, account binding, publication, or deployment is established by
-this document.
+Status: connecting Threads profiles and permitting products is built in AIS
+(`src/issuer/accounts.rs`). It is off until a Threads app is configured. Not
+deployed. Instagram and publishing credentials are not built.
 
-## Goal
+## Who does what
 
-One authenticated aiaiaiai Identity can connect multiple independently
-authorized Instagram and Threads profiles and manage them in one account
-surface. One person is not one provider profile. Connecting a profile must
-neither create a second AIS person nor authorize an automatic publication.
-The first pilot is one owner with a primary personal profile and two
-independent managed profiles.
+Owner decision, 2026-12-22:
 
-## Two-level account model
+- **AIS** ties a person's identity to their social profiles and gives the
+  permission to publish. It is the only place where either is decided.
+- **Prism Hub** routes. It learns of permissions from AIS and carries a
+  publication only while one stands.
+- **A product** supplies what is to be published. AIS knows nothing about the
+  content, its rules or its thresholds.
 
-| Level | Meaning | Relationships and authority |
+One person can hold many profiles. A profile is never a person: connecting one
+creates no second identity and is not a way to sign in. Connecting one also
+permits nothing by itself.
+
+## Two levels
+
+| Level | Meaning | Rule |
 | --- | --- | --- |
-| Level 1 — personal | A real person represented by one AIS Identity; may designate a principal personal Meta profile. | One per person; signs in through AIS. Owns or explicitly manages zero or many Level 2 accounts. Primary social handle is presentation, not the AIS key. |
-| Level 2 — managed profile | Public page, brand, thematic profile, project/public community account, or other social publishing destination. | Many per Level 1 owner; each has its own stable provider identity, consent, scopes, lifecycle and optional channel. Not a new AIS human identity, password or automatic sign-in credential. |
+| 1, main | The person's own principal profile | At most one per person |
+| 2, managed | A page, brand, project or other public profile | Any number per person |
 
-There is no fixed product limit on the number of Level 2 accounts; provider
-quotas and app restrictions still apply. The hierarchy is a management model
-inside our ecosystem, not a grant of inherited rights in Meta. Associating a
-primary profile and several secondary pages in Accounts Center does not
-automatically authorize any of their API operations. A particular provider
-profile can be represented as the personal profile or a managed account,
-but verification is identical in either case. No promotion of a Level 2
-account to a personal identity, automatic ownership transfer, or cross-profile
-publication fallback is implied. Shared managerial access is an independently
-audited grant, not a second Level 1 owner identity for the page.
+The level is how the person arranges their profiles. It grants no rights and
+changes no check: both levels are proved the same way, permitted the same way,
+and disconnected independently. Meta's Accounts Center linking two profiles
+proves nothing to AIS about either of them.
 
-## Ownership
+A connected profile belongs to one person. If somebody else already holds it,
+connecting fails and nothing moves; the holder disconnects it first. Shared
+management of one profile is not built.
 
-- AIS remains the human identity authority. Use the existing OIDC authorization
-  code + PKCE flow, verifiable issuer and pairwise client subject. The AIS
-  private identifier never leaves its boundary. An authenticated human may
-  initiate a provider connection; a service token alone cannot prove the human.
-- Prism Hub owns social-account records, account-level access, provider
-  credentials, channels, publication policy, durable delivery state and
-  revocation. Reuse its existing `SocialAccount` / `SocialAccountAccess`
-  many-to-many model; do not create another human identity per social profile.
-  Hub's existing local identity projection requires an explicit AIS-subject
-  mapping/migration, not automatic merging by display name or handle.
-- Prism Publish owns the provider adapter and deterministic execution; it has
-  an existing official Threads text adapter. Prism Porter formats approved
-  artifacts into platform-specific text without changing their source facts.
-- AIS may show linked profile metadata and connection state from an authorized
-  Hub projection, or link to the product-managed connection surface.
-  This is not new AIS storage for provider publishing tokens or product
-  permissions. A future Meta *sign-in* method is distinct from a product
-  publishing authorization; do not turn every connected social account into
-  an AIS login credential.
+## Connecting
 
-## Current state versus missing pieces
+1. The person opens `/accounts` and signs in with `pub_dress` and password. AIS
+   has no session across products, so this page has its own: 15 minutes, held in
+   memory, ended by a password change. The form is tied to the browser that
+   opened it, so another site cannot sign a person in to somebody else's page.
+2. **Connect Threads** sends them to Threads with a single-use `state` tied to
+   that session, for ten minutes. The scope is `threads_basic` only.
+3. The person picks and approves the profile on Threads' own screen.
+4. AIS exchanges the code on the server and asks Threads who that is
+   (`/v1.0/me`, `id` and `username`). An id sent by the browser is never used.
+5. AIS **drops the token**. It is not stored, logged or passed on.
+6. AIS shows the handle. Only the person's confirmation ties the profile, as
+   main or managed.
 
-AIS already issues OIDC identities. Hub already models social accounts and
-human access separately, accepts scoped machine credentials and AIS product
-tokens, and exposes publication validation and execution. Those are not proof
-of a working human login-to-Hub binding, active Meta consent, or production
-provider credentials. The example Threads channel in Hub configuration is
-not evidence of OAuth authorization. Hub documents account provisioning,
-provider OAuth, credential-to-channel binding and durable publication
-idempotency as unfinished increments.
+A profile is known by `(provider, app_id, account_id)`: Meta scopes ids to the
+app that reads them, so an id means nothing without its app. The handle is for
+display and changes freely. Connecting the same profile again refreshes the
+handle and keeps its permissions.
 
-## Connection flow (proposed)
+## Permission
 
-1. Sign into AIS and open connected accounts from the authenticated session.
-   Show provider, handle, profile type, connection status and granted capability
-   for each account. Offer independent Connect Threads and Connect Instagram
-   actions, including adding another profile of the same provider.
-2. Prism starts a short-lived single-use OAuth transaction bound to the verified
-   AIS/Hub actor, selected workspace, provider and exact registered redirect.
-   Use unpredictable state; use PKCE where supported by the provider. Validate
-   callback state, issuer/endpoint, expiry and actor; never accept a caller's
-   claimed provider account ID as proof of ownership.
-3. On the official provider authorization screen the user selects and consents
-   to the actual profile. Meta Accounts Center can help a person switch
-   profiles, but does not imply a universal API credential for all connected
-   accounts. Threads and Instagram have separate supported permissions and
-   provider login flows.
-4. Exchange the code on the server, read the authenticated provider account
-   using the granted credential, and verify the stable provider-native
-   identifier and permissions. Show the returned handle before confirming a
-   connection; a mismatch cannot silently link the expected profile.
-5. Persist an account plus the authenticated human's explicit access grant,
-   and link the eligible channel. If provider identity is app-scoped, extend
-   the Hub account key with an explicit provider-scope discriminator before
-   persistence; never assume global uniqueness or disguise scope in a provider
-   name. Handle renames as metadata updates. Repeated callback/connection of
-   the same verified profile is idempotent; cross-owner conflicts fail closed.
-   Shared access, transfer and regrant use explicit audited flows.
-6. Store provider access/refresh credentials encrypted server-side, never
-   in AIS UI, client storage, chat, Git, or a public API response. Track expiry,
-   scope and renewal/reconnect status; revoking one profile disables only its
-   corresponding credentials/channel. Check current membership, account grant,
-   provider scopes and target channel policy on every publish.
+On `/accounts` the person lets one product publish to one profile, or stops it.
+Absent means no. Only a client registered as a publication **producer** is
+offered, and only while a publication **router** is registered to hear of it
+([runtime](runtime.md#clients)). A new product is a registry record, not code.
 
-| Provider | Initial pilot | Permissions and constraints |
-| --- | --- | --- |
-| Threads | Text | `threads_basic`, request `threads_content_publish` only for a publish-enabled connection; explicit token and app approval as applicable. |
-| Instagram | List/connect; later single-image posts | Instagram Login API supports professional accounts (Business/Creator); `instagram_business_basic`, and separately `instagram_business_content_publishing` for publication. No assumption that ordinary personal Instagram profiles are supported for publishing. |
+Each change is stored and queued in one transaction as a signed security event
+([runtime](runtime.md#security-events)), `aud` the router:
 
-Confirm permissions, token lifecycle, app mode/review and identifier scope
-against the live official Meta documentation when implementing. Keep all
-automatic publication switches off by default.
+```json
+{
+  "sub": "<the router's own pairwise subject for the person>",
+  "events": {
+    "https://aiaiaiai.org/secevent/profile-permission": {
+      "product": "<client id of the producer>",
+      "allowed": true,
+      "revision": 7,
+      "profile": {
+        "provider": "threads",
+        "app_id": "<Threads app id>",
+        "account_id": "<id within that app>",
+        "username": "<handle>"
+      }
+    }
+  }
+}
+```
 
-## Implementation slices and acceptance
+- The router verifies it against AIS's JWKS. **No shared secret exists.**
+- `revision` grows with every change. The router keeps the highest it has seen
+  for a profile and product, so a late or repeated event undoes nothing.
+- Disconnecting a profile takes back every permission on it first. The person's
+  other profiles are untouched.
+- The router checks the permission when it dispatches, not only when it accepts
+  work, and never falls back to another profile.
+- A revocation takes effect when the router receives it: at once normally, and
+  after a retry of at most an hour once an unreachable router is back.
 
-- [ ] Document/agree the AIS human subject and Hub account-access contract;
-  register the genuine Prism relying party and exact callback only when
-  its secure OIDC flow is implemented.
-- [ ] Build verified AIS actor resolution and account listing; preserve existing
-  identities, demonstrate two profiles under one owner without two AIS accounts.
-- [ ] Implement Threads OAuth, encrypted credential lifecycle and explicit
-  grant/channel association with fixture-based callback, replay, cross-user
-  isolation, revocation, expiry, insufficient scope and changed-handle tests.
-- [ ] Use two controlled Threads profiles; confirm both appear under the same
-  AIS identity and independently disconnect one while the other stays usable.
-  Run a no-publish validation before an explicitly approved live test.
-- [ ] Add separate Instagram OAuth and capability handling; show ineligibility
-  for nonprofessional profiles rather than granting imaginary publishing access.
-- [ ] Verify the generic Prism channel connection via a no-publish validation.
-  Any product-specific publication feature, content rule and activation remain
-  outside AIS.
+## The one secret
+
+Threads requires the app secret for the code exchange and documents no PKCE
+alternative, so `AIS_THREADS_APP_SECRET` cannot be avoided. Everything else
+here, permissions included, works without a new secret.
+
+## Not built
+
+- [ ] **Publishing credentials.** A permission is not a token. Publishing needs
+  `threads_content_publish`, a long-lived token and its renewal, encrypted in
+  Hub's credential boundary, never in AIS. The app id used there must be the one
+  AIS used, or the account ids do not match.
+- [ ] **Instagram.** A separate login, app credentials and permissions, for
+  professional accounts only. Verify them against Meta's documentation first.
+- [ ] Meta's deauthorize and data-deletion callbacks, which app review may ask
+  for.
+- [ ] Shared management and transfer of a profile between people.
+
+## Acceptance before use
+
+- [ ] A Threads app with the exact callback
+  `https://auth.aiaiaiai.org/accounts/threads/callback`.
+- [ ] Two controlled profiles connected under one identity; one disconnected
+  while the other stays.
+- [ ] The router registered, and a permission seen there given and taken back.
 
 ## References
 
 - [AIS service design](service-design.md)
-- [Prism Hub identity and social-account boundary](https://github.com/aiaiaiai-org/prism-hub/blob/master/docs/identity.md)
-- [Prism Hub implementation status](https://github.com/aiaiaiai-org/prism-hub/blob/master/docs/status.md)
-- [Prism Publish Threads provider](https://github.com/aiaiaiai-org/prism-publish/blob/master/docs/providers/threads.md)
-- [Meta Threads API](https://developers.facebook.com/documentation/threads)
-- [Meta Instagram API with Instagram Login](https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/)
+- [Prism Hub: publishing product signals](https://github.com/aiaiaiai-org/prism-hub/blob/master/docs/trading-outcome-publication.md)
+- [Threads: access tokens and permissions](https://developers.facebook.com/documentation/threads/get-started/get-access-tokens-and-permissions)
+- [Threads: profiles](https://developers.facebook.com/docs/threads/threads-profiles)

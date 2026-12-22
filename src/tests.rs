@@ -19,6 +19,8 @@ use url::Url;
 
 use crate::{config::Config, router, store::Store};
 
+mod accounts;
+
 const ISSUER: &str = "https://auth.aiaiaiai.org";
 const HOST_NAME: &str = "auth.aiaiaiai.org";
 const ONE_CALLBACK: &str = "https://nilx.one/api/v1/auth/aiaiaiai/callback";
