@@ -108,10 +108,16 @@ here, permissions included, works without a new secret.
 
 - [ ] **Publishing credentials.** A permission is not a token. Publishing needs
   `threads_content_publish`, a long-lived token and its renewal, encrypted in
-  AIS: the target vault for them (owner decision, Prism Hub #116). Hub passes
-  Prism Publish alone a bounded, protected credential for one operation; no raw
-  token reaches a product or Hub's storage. It must come from the same Threads
-  app id, or the account ids do not match.
+  AIS: the target vault for them (owner decision, Prism Hub #116). Under the
+  [canonical Prism contract](https://github.com/aiaiaiai-org/prism/blob/master/docs/ecosystem.md),
+  AIS pushes signed grants and checks its current grant and consent again when
+  issuing an access token for a reserved operation over authenticated TLS to
+  Hub. Hub passes it through a private per-operation input to Publish; both
+  see the token only transiently in trusted memory. Neither persists or logs
+  it; Publish never calls AIS. Refresh and durable credentials stay in AIS.
+  Prefer provider-supported short-lived tokens without assuming artificial
+  scope or expiry narrowing. It must come from the same Threads app id, or
+  the account ids do not match.
 - [ ] **Instagram.** A separate login, app credentials and permissions, for
   professional accounts only. Verify them against Meta's documentation first.
 - [ ] Meta's deauthorize and data-deletion callbacks, which app review may ask
