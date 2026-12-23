@@ -46,10 +46,11 @@ closed. The concrete handoff and resolver interface remain to be implemented.
 AIS remains independent of product content and delivery policy; Hub
 orchestrates and Publish executes the provider request.
 
-This is a target ownership and routing decision, not a claim that the vault,
-managed-profile grant API or credential handoff is implemented or deployed.
-The existing identity runtime remains unchanged until those contracts and
-their security tests land.
+This is a target ownership and routing decision. Connecting Threads profiles,
+permitting products and pushing signed grant events are built (see
+[connected profiles](docs/meta-connected-profiles.md)). The credential vault,
+publishing consent, token renewal and the credential handoff are not built, and
+they need their contracts and security tests first.
 
 ```sh
 cargo fmt --all -- --check
