@@ -30,17 +30,21 @@ and revocation lifecycle. Neither a matching username nor a link in a provider
 account center grants access, and a managed profile is not another person or an
 implicit login credential.
 
-The proposed provider credential vault belongs to AIS. AIS verifies the
-authenticated person, exact provider profile, requested operation, provider
-scope and current grant before issuing an authorization. A scoped, encrypted
-or opaque one-use authorization envelope binds the operation, recipient,
-audience, expiry and replay identity; Prism Hub relays it only to the authorized
-Prism Publish execution boundary. Hub does not persist raw tokens or refresh
-credentials, and Signal, Porter and client interfaces receive neither raw
-provider secrets nor credentials for other profiles. Revocation or expired
-permission fails closed. AIS remains independent of product-specific content,
-delivery policies and presentation; Hub coordinates all Prism components and
-Publish executes the provider request.
+The proposed provider credential vault belongs to AIS. AIS pushes signed,
+audience-bound grant events to Hub; Hub verifies the highest revision and
+rechecks its local grant at reservation and dispatch. AIS checks the
+authoritative current grant, consent, person, product, exact provider profile,
+operation and scopes before handing an access token to Hub over authenticated
+TLS for the reserved operation. Hub and Publish handle it only in bounded
+trusted memory; a co-located Publish process receives it via a private input
+pipe. Publish never calls AIS. Provider-supported short-lived tokens are
+preferred; broader provider token lifetime or scope is not narrowed by an
+internal authorization. AIS exclusively retains durable credentials and
+refresh lifecycle. No raw token reaches clients, Signal, Porter, state or
+diagnostics; Hub and Publish never persist it. Missing or revoked grants fail
+closed. The concrete handoff and resolver interface remain to be implemented.
+AIS remains independent of product content and delivery policy; Hub
+orchestrates and Publish executes the provider request.
 
 This is a target ownership and routing decision, not a claim that the vault,
 managed-profile grant API or credential handoff is implemented or deployed.
