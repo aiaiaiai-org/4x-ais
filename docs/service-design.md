@@ -3,8 +3,8 @@
 
 # aiaiaiai AIS: the auth identity service
 
-Status: identity runtime implemented (sign-in, registration, both skins, OIDC issuer); deployed on Railway.
-Host: `auth.aiaiaiai.org` (Railway).
+Status: identity runtime implemented (sign-in, registration, both skins, OIDC issuer); deployed by `aiaiaiai-org/infra` ([runtime](runtime.md)).
+Host: `auth.aiaiaiai.org` (`edge-dev-1`).
 Parent: [ECO-0001](https://github.com/aiaiaiai-org/.github/blob/main/ecosystem/identity/DESIGN.md),
 and `nilx-one/web` `docs/unified-auth.md` and `docs/identity-boundary.md`.
 
@@ -36,12 +36,11 @@ Facts as of 2026-11-09. This repository now holds the identity runtime (`src/`, 
   `aiaiaiai_accounts` table (migration 0042).
 - `client_pairwise_subject`: the per-client digest of the private subject.
 
-**Deployment (updated 2026-11-26)**: Railway builds `4x-ais` directly from
-this repository's `master` branch, serves `auth.aiaiaiai.org` on port 1927,
-and checks `/healthz`. It supplies runtime variables and mounts `/data` for
-persistence. The former VPS deployment and ingress are obsolete; AIS is an
-external issuer for infra-managed consumers. The GHCR publishing workflow is
-separate from Railway deployment.
+**Deployment (updated 2026-12-25)**: `aiaiaiai-org/infra` delivers the
+attested image of `master` to `edge-dev-1` on an explicit dispatch, serves it
+on port 1927 behind that server's ingress and checks `/healthz`. The secrets
+and the database live on the host. Railway ran the service before; its state
+moves as described in [runtime](runtime.md), "Moving hosts".
 
 **`nilx-one/web` docs**: `unified-auth.md` (contract), `identity-boundary.md`
 (the split: identity keeps people, 0x1 keeps the game, the seeds wallet moves

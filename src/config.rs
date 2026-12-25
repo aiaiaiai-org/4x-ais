@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Runtime configuration. Every setting arrives in the environment, and the
-//! host generates the secrets once (`deploy/prepare-runtime-env.sh`); infra only
-//! runs that script (docs/runtime.md).
+//! host keeps the secrets (`deploy/prepare-runtime-env.sh`); infra only runs
+//! that script (docs/runtime.md).
 
 use std::collections::{BTreeSet, HashMap};
 

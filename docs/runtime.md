@@ -9,19 +9,37 @@ refuses to start when a setting is missing or unsafe.
 ## Who holds what
 
 - **This repository defines every setting** and ships
-  `deploy/prepare-runtime-env.sh` for standalone host configuration.
-- **Railway owns the live deployment.** It builds `master` directly, supplies
-  the AIS settings as service variables, and mounts a persistent volume at
-  `/data`. `auth.aiaiaiai.org` is its custom domain. No VPS credentials or
-  infra secret envelope are required for this deployment.
-- **Secrets must be stable across deploys.** Keep the three secret values
-  below unchanged in Railway and preserve them with the database in a secure
-  recovery process. Do not regenerate them during deployment or migration.
-- **Standalone host preparation is separate.** The script generates secrets
-  only when neither the runtime file nor the data volume exists. It preserves
-  valid existing secrets and refuses missing or malformed values rather than
-  minting replacements. Railway service variables are configured separately;
-  the standalone script is not the live deployment mechanism.
+  `deploy/prepare-runtime-env.sh`, which builds the runtime file on the host.
+- **`aiaiaiai-org/infra` owns the deployment.** Its contract places the
+  service on `edge-dev-1`, mounts the volume `4x-ais-data` at `/data`, runs
+  that script before every start and routes `auth.aiaiaiai.org`. Each delivery
+  is an explicit dispatch. Until the move below is done, the state is still in
+  the Railway service's variables and volume.
+- **The host holds the secrets.** They live only in the runtime file there. A
+  deploy keeps them, refuses missing or malformed values and never mints
+  replacements; only a brand new installation sets `AIS_MINT_SECRETS=yes`.
+  The provider credentials below are kept the same way, and half a pair stops
+  the deploy.
+- **Keep a recovery copy** of the runtime file together with the database,
+  off the host.
+
+## Moving hosts
+
+The secrets and the database are one state and travel together: either alone is
+useless, and new secrets beside the old database lock everybody out.
+
+1. Stop the service. Build `deploy/export/Dockerfile` from the repository root
+   and run it in the service's place, with the same variables and volume. It
+   only reads the volume, seals the state to the next host's public key, which
+   is fixed in that file, and serves the ciphertext at `/state.age` on the
+   service's port. Its log shows the number of identities, the public signing
+   key and the ciphertext's SHA-256, and no secret.
+2. Give the address and that hash to infra's **Import workload state**. It
+   refuses a host that already has the runtime file or the volume.
+3. Deliver the service there, then compare the `x` in
+   `/.well-known/jwks.json` with the one in the export log.
+4. Route the host name, switch DNS, and prove a sign-in. Keep the old volume
+   and variables until then, and never start the service on both hosts.
 
 ## Settings
 
@@ -50,7 +68,7 @@ Register the exact callback with the corresponding provider. Keep the
 existing client callback `https://nilx.one/api/v1/auth/aiaiaiai/callback`
 in the AIS client registry.
 
-| Provider | Railway variables | OAuth callback |
+| Provider | Variables | OAuth callback |
 | --- | --- | --- |
 | Telegram | `AIS_TELEGRAM_OAUTH_CLIENT_ID`, `AIS_TELEGRAM_OAUTH_CLIENT_SECRET` | `https://auth.aiaiaiai.org/0x1/provider/telegram/callback` |
 | Discord | `AIS_DISCORD_OAUTH_CLIENT_ID`, `AIS_DISCORD_OAUTH_CLIENT_SECRET` | `https://auth.aiaiaiai.org/0x1/provider/discord/callback` |
@@ -184,9 +202,8 @@ Register the exact callback
   sharing the origin of `start_uri`. Adding a product's page is a registry
   edit, not a code change.
 - **The repository's client registry lives in `deploy/prepare-runtime-env.sh`.**
-  Adding a product is a reviewed edit of that file. Keep the live Railway
-  `AIS_CLIENTS` variable aligned with the reviewed registry; a source edit
-  alone does not update that variable. The test `host_env_tests.rs` runs the
+  Adding a product is a reviewed edit of that file. The next
+  delivery applies it. The test `host_env_tests.rs` runs the
   script and feeds what it writes to the service's configuration parser.
 
 ## Password change

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Publishes the service image for the current master head and attests it.
 # Publishes an independently attested GHCR artifact; this workflow does not deploy.
-# Railway builds and deploys the service from this repository's master branch.
+# aiaiaiai-org/infra delivers it from its 4x-ais contract.
 name: Publish image
 on:
   push:
