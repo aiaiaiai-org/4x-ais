@@ -4,4 +4,4 @@
 # Consumers pin `ref` to a full commit SHA of the source. Update ref together
 # with the synced files.
 source: aiaiaiai-org/infra
-ref: 6c21cc39a555582ce9ed69fffa4b8bf76ccaacd5
+ref: af090b6a4065e56184cdac05cf32bb9a0b0923cd
