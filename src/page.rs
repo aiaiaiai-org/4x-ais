@@ -52,6 +52,9 @@ pub enum Message {
     NoFreePrefix,
     ChoosePrefix,
     SamePassword,
+    SignInDenied,
+    NoAnswer,
+    RenewalNeeded,
 }
 
 impl Message {
@@ -94,6 +97,16 @@ impl Message {
             (Self::ChoosePrefix, Uk) => "Цим ім'ям користується кілька акаунтів. Оберіть свій.",
             (Self::SamePassword, En) => "Choose a new password, not the current one.",
             (Self::SamePassword, Uk) => "Оберіть новий пароль, а не поточний.",
+            (Self::SignInDenied, En) => "This sign-in was denied on another device.",
+            (Self::SignInDenied, Uk) => "Цей вхід відхилили на іншому пристрої.",
+            (Self::NoAnswer, En) => "Nobody answered in time. Use your old password.",
+            (Self::NoAnswer, Uk) => "Ніхто не відповів вчасно. Введіть старий пароль.",
+            (Self::RenewalNeeded, En) => {
+                "First choose a new password: go back to the product and sign in."
+            }
+            (Self::RenewalNeeded, Uk) => {
+                "Спершу створіть новий пароль: поверніться до продукту й увійдіть."
+            }
         }
     }
 }
@@ -119,6 +132,17 @@ pub enum Step<'a> {
         pub_dress: &'a str,
         slug: &'a str,
         assignment: &'a str,
+    },
+    /// The person proved who they are and chooses a new password.
+    Renew {
+        pub_dress: &'a str,
+        slug: &'a str,
+    },
+    /// Products with a live session were asked; both screens show `number`.
+    Await {
+        pub_dress: &'a str,
+        slug: &'a str,
+        number: u8,
     },
 }
 
@@ -195,6 +219,17 @@ pub fn render(view: &View<'_>, status: StatusCode, step: Step<'_>) -> Response {
     };
     let cell_entry = matches!(&step, Step::Identify { .. }) && view.skin == Skin::Cell;
     let credential_autofill = cell_entry || matches!(&step, Step::SignIn { .. });
+    let waiting = matches!(&step, Step::Await { .. });
+    let other_address = if matches!(&step, Step::Renew { .. } | Step::Await { .. }) {
+        format!(
+            "<form class=\"identity-form\" method=\"post\" action=\"/authorize\">{request}\
+             <input type=\"hidden\" name=\"step\" value=\"other\">\
+             <button type=\"submit\" class=\"text-action\">{}</button></form>",
+            t("Use another address", "Увійти з іншою адресою")
+        )
+    } else {
+        String::new()
+    };
     // Reaching the password form confirms address resolution only.
     let reaction = if !one {
         ""
@@ -296,6 +331,45 @@ pub fn render(view: &View<'_>, status: StatusCode, step: Step<'_>) -> Response {
                 submit = t("Create the account", "Створити акаунт"),
             ),
         ),
+        Step::Renew { pub_dress, slug } => (
+            t("Choose a new password", "Створіть новий пароль"),
+            format!(
+                "<input type=\"hidden\" name=\"step\" value=\"renew\">{username}\
+                 <label for=\"password\">{password}</label>\
+                 <div class=\"password-field\">{lock_icon}<input id=\"password\" name=\"password\" type=\"password\" \
+                 autocomplete=\"new-password\" minlength=\"8\" maxlength=\"128\" required autofocus></div>\
+                 <label for=\"password_confirm\">{confirm}</label>\
+                 <div class=\"password-field\">{lock_icon}<input id=\"password_confirm\" name=\"password_confirm\" type=\"password\" \
+                 autocomplete=\"new-password\" minlength=\"8\" maxlength=\"128\" required></div>\
+                 <p class=\"password-note\">{note}</p><button type=\"submit\">{enter_icon}{submit}</button>",
+                username = username_field(view, pub_dress, slug, name_label, false),
+                password = t("New password", "Новий пароль"),
+                confirm = t("Repeat the new password", "Повторіть новий пароль"),
+                note = t(
+                    "This happens once. Your other sessions will be signed out.",
+                    "Це потрібно лише один раз. Інші ваші сесії завершаться."
+                ),
+                submit = t("Authorize", "Авторизація"),
+            ),
+        ),
+        Step::Await {
+            pub_dress,
+            slug,
+            number,
+        } => (
+            t("Allow this sign-in", "Дозвольте цей вхід"),
+            format!(
+                "<input type=\"hidden\" name=\"step\" value=\"await\">{username}\
+                 <p class=\"identity-status\" role=\"status\">{explain} <strong>{number}</strong></p>\
+                 <button type=\"submit\">{enter_icon}{submit}</button>",
+                username = username_field(view, pub_dress, slug, name_label, false),
+                explain = t(
+                    "Open a product where you are signed in and allow the sign-in with this number:",
+                    "Відкрийте продукт, де ви вже увійшли, і дозвольте вхід із цим числом:"
+                ),
+                submit = t("I allowed it", "Дозвіл надано"),
+            ),
+        ),
     };
     let (mark, subtitle, origin) = if one {
         (
@@ -312,7 +386,7 @@ pub fn render(view: &View<'_>, status: StatusCode, step: Step<'_>) -> Response {
     let body = format!(
         "<p class=\"surface-kicker\">{mark}aiaiaiai AIS × <span class=\"auth-product-name\">{product}</span></p>\
          <h1>{heading}</h1>{subtitle}{notice}<form class=\"identity-form ecosystem-auth-form\" method=\"post\" action=\"/authorize\"{reaction}>\
-         {request}{form}</form>{origin}",
+         {request}{form}</form>{other_address}{origin}",
         product = escape(view.product),
     );
     document(
@@ -326,6 +400,7 @@ pub fn render(view: &View<'_>, status: StatusCode, step: Step<'_>) -> Response {
             telegram: view.telegram,
             credential_autofill,
             avaia: one,
+            waiting,
         },
     )
 }
@@ -718,12 +793,14 @@ pub(crate) struct Scripts {
     /// The same-origin password-manager AutoFill script of the sign-in step.
     credential_autofill: bool,
     avaia: bool,
+    /// Asks again while a product has not answered.
+    waiting: bool,
 }
 
 impl Scripts {
     fn tags(self) -> String {
         format!(
-            "{}{}{}",
+            "{}{}{}{}",
             if self.telegram { TELEGRAM_SCRIPTS } else { "" },
             if self.credential_autofill {
                 CREDENTIAL_SCRIPT_TAG
@@ -735,13 +812,18 @@ impl Scripts {
             } else {
                 ""
             },
+            if self.waiting {
+                r#"<script src="/static/sign-in-wait.js" defer></script>"#
+            } else {
+                ""
+            },
         )
     }
 
     fn policy(self) -> &'static str {
         if self.telegram {
             "script-src 'self' https://telegram.org; "
-        } else if self.credential_autofill || self.avaia {
+        } else if self.credential_autofill || self.avaia || self.waiting {
             "script-src 'self'; "
         } else {
             ""

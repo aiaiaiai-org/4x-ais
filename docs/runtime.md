@@ -185,6 +185,9 @@ Register the exact callback
 - **`events_uri`** (optional, a normalized https URL) is where AIS delivers
   security events about the client's people. A client without one is not
   told. See "Security events" below.
+- **`sign_in_uri`** (optional, a normalized https URL) is where AIS asks the
+  client about its live sessions. A client without one is not asked. See
+  "Password renewal" below.
 - **`publication`** (optional) is the client's part in publishing to connected
   profiles. A `producer` can be permitted, per profile, by the person. A
   `router` is told of every permission; it needs an `events_uri`, and no
@@ -217,6 +220,57 @@ same policy, not the current one. In one transaction AIS stores the new hash
 and queues a password-change event for every client that was given a subject
 for the person and registered an `events_uri`. That client then ends every
 session of the person.
+
+## Password renewal
+
+The first start of this version on an existing database marks everyone in it
+(`password_renewals`): each of them chooses a new password at the next
+sign-in. It happens once per database (`PRAGMA user_version`). People who
+register later are never marked. `/password` and `/accounts` refuse a marked
+person until then.
+
+**Release the clients' part first.** A client without a `sign_in_uri` cannot
+vouch for its sessions, so its people are asked for the old password.
+
+A marked person proves who they are, then chooses a new password:
+
+| Where a live session is | Proof |
+| --- | --- |
+| in the product that opened the page | the session; the address is filled in |
+| there, but the person names another address | the old password of that address |
+| only in other products or browsers | "allow" in one of them; any "deny" stops the sign-in |
+| nowhere, or nobody answers in two minutes | the old password |
+
+A sign-in with a linked provider account is a proof as well. The new password
+ends the person's sessions everywhere through the password-changed event. AIS
+waits up to five seconds for its delivery before it opens the new session; a
+client that is down then ends the new session too when the retry reaches it.
+Proofs are kept in memory, bound to the browser and the address: a restart
+means starting again.
+
+AIS calls a client's `sign_in_uri` by `POST` with `Content-Type:
+application/jwt`, five seconds, no redirects. The body is a JWT with `typ`
+`ais-sign-in+jwt`, signed with the issuer key; the client verifies it against
+the JWKS, with `iss`, `aud`, `exp` and one use per `jti`. No shared secret
+exists. The claim `request` is one of:
+
+- `{"type": "redeem", "code", "nonce"}`. A client with a live session adds
+  `session_code` to its authorization request: a random code, valid once and
+  briefly, stored with that session and the request's `nonce`. The client
+  answers `{"sub": "…"}`, its pairwise subject for the session, only if both
+  match, and any error otherwise. Without the `nonce` check someone else's
+  code could be planted in a person's browser.
+- `{"type": "approve", "sub", "product", "number", "answer_uri",
+  "answer_token"}`. The client answers `{"active": true}` if the person has a
+  live session that can show the question until `exp`, else
+  `{"active": false}`. It shows the product and the number, and tells the
+  person to allow only a sign-in they started that shows the same number.
+  Then the client's server posts
+  `{"answer_token": "…", "decision": "allow" | "deny"}` as JSON to
+  `answer_uri`: `204` if it counted, `404` if the question is over. The token
+  must not reach a browser.
+
+A client that does not answer AIS counts as having no live session.
 
 ## Security events
 

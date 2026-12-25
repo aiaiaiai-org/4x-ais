@@ -7,6 +7,7 @@
 
 pub(crate) mod accounts;
 pub(crate) mod provider;
+mod renewal;
 
 use std::{
     collections::HashMap,
@@ -96,6 +97,7 @@ pub(crate) struct AppState {
     codes: Arc<Mutex<HashMap<[u8; 32], PendingCode>>>,
     providers: provider::ProviderFlows,
     accounts: accounts::Accounts,
+    renewals: renewal::Renewals,
     events: crate::security_events::EventSender,
 }
 
@@ -151,6 +153,7 @@ fn router_with(
         codes: Arc::default(),
         providers,
         accounts,
+        renewals: renewal::Renewals::new(),
     };
     Router::new()
         .route("/", get(|| async { page::landing() }))
@@ -158,6 +161,8 @@ fn router_with(
         .route("/static/auth.css", get(stylesheet))
         .route("/static/credential-autofill.js", get(credential_autofill))
         .route("/static/0x1-avaia.js", get(avaia_script))
+        .route("/static/sign-in-wait.js", get(sign_in_wait_script))
+        .route("/sign-in/answer", post(renewal::answer))
         .route("/static/telegram.js", get(telegram_script))
         .route("/.well-known/openid-configuration", get(discovery))
         .route("/.well-known/jwks.json", get(jwks))
@@ -262,6 +267,10 @@ async fn avaia_script() -> Response {
     local_script(include_str!("../static/0x1-avaia.js"))
 }
 
+async fn sign_in_wait_script() -> Response {
+    local_script(include_str!("../static/sign-in-wait.js"))
+}
+
 fn local_script(script: &'static str) -> Response {
     let mut response = script.into_response();
     let headers = response.headers_mut();
@@ -354,6 +363,8 @@ struct AuthorizeQuery {
     resume: Option<String>,
     provider: Option<provider::Provider>,
     telegram_binding_hint: Option<String>,
+    /// A one-time code the client tied to its live session and this `nonce`.
+    session_code: Option<String>,
 }
 
 /// A validated request, carried through the page as a sealed form field.
@@ -375,6 +386,10 @@ struct AuthorizationRequest {
     expires_at: u64,
     #[serde(default)]
     provider_registration: bool,
+    /// The client proved a live session for this request. It lets another
+    /// address be renewed with its old password, without asking elsewhere.
+    #[serde(default)]
+    session_here: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -655,14 +670,29 @@ async fn authorize(
         .and_then(|value| state.keys.open::<Hint>(HINT_DOMAIN, &value))
         .filter(|hint| hint.expires_at > now)
         .and_then(|hint| PubDress::from_str(&hint.pub_dress).ok());
+    // A person who must renew their password cannot be locked to a form that
+    // only takes the old one.
+    let renewing = match &hint {
+        Some(address) => match state.store.find(address).await {
+            Ok(Some(identity)) => state
+                .store
+                .needs_renewal(&identity.subject)
+                .await
+                .unwrap_or(true),
+            Ok(None) => false,
+            Err(_) => true,
+        },
+        None => false,
+    };
     // Resume can only lock the address already remembered by this issuer.
     // A URL parameter alone cannot choose a locked account.
     let locked_address = hint.as_ref().filter(|address| {
         client.client_id == "0x1"
             && telegram_binding_hint.is_none()
             && query.resume.as_deref() == Some(address.as_str())
+            && !renewing
     });
-    let request = AuthorizationRequest {
+    let mut request = AuthorizationRequest {
         client_id: client.client_id.clone(),
         redirect_uri,
         state: client_state,
@@ -674,12 +704,47 @@ async fn authorize(
         browser: browser.clone(),
         expires_at: now + REQUEST_TTL,
         provider_registration: false,
+        session_here: false,
     };
     if let Some(provider) = query.provider {
         if query.resume.is_some() {
             return redirect_error(&request.redirect_uri, "invalid_request", &request.state);
         }
         return provider::start(&state, request, provider, &headers, now);
+    }
+    let session_code = query
+        .session_code
+        .as_deref()
+        .filter(|code| (1..=MAX_PARAMETER_BYTES).contains(&code.len()));
+    // A code that does not redeem changes nothing: the ordinary page opens.
+    if let Some(code) = session_code
+        && request.locked_pub_dress.is_none()
+        && let Some(identity) =
+            renewal::redeem_session(&state, &client, code, &request.nonce, now).await
+    {
+        request.session_here = true;
+        let signed = state.keys.seal(REQUEST_DOMAIN, &request);
+        let ctx = Ctx {
+            state: &state,
+            redirect_origin: origin_of(&request.redirect_uri),
+            request,
+            client,
+            language,
+            signed: &signed,
+            now,
+            source: request_source(&headers),
+            telegram_init_data: None,
+        };
+        let mut response = match state.store.needs_renewal(&identity.subject).await {
+            Ok(true) => renewal::prove(&ctx, &identity, "pwd"),
+            Ok(false) => ctx.sign_in_as(&identity).await,
+            Err(_) => ctx.error(StatusCode::SERVICE_UNAVAILABLE, Message::Unavailable),
+        };
+        append_cookie(
+            &mut response,
+            &cookie(BROWSER_COOKIE, &browser, REQUEST_TTL),
+        );
+        return response;
     }
     let signed = state.keys.seal(REQUEST_DOMAIN, &request);
     let issuer_host = state.config.issuer_host();
@@ -821,7 +886,12 @@ impl Ctx<'_> {
 
     /// The sign-in step for an address as it was registered, which may differ
     /// in case from what the person typed.
-    fn sign_in_as(&self, identity: &Identity) -> Response {
+    async fn sign_in_as(&self, identity: &Identity) -> Response {
+        match self.state.store.needs_renewal(&identity.subject).await {
+            Ok(true) => return renewal::begin(self, identity, false).await,
+            Ok(false) => {}
+            Err(_) => return self.error(StatusCode::SERVICE_UNAVAILABLE, Message::Unavailable),
+        }
         let slug = PubDress::from_str(&identity.pub_dress)
             .map(|address| address.slug().to_owned())
             .unwrap_or_default();
@@ -934,6 +1004,16 @@ async fn submit(
         "choose" => choose(&ctx, &form).await,
         "sign_in" => sign_in(&ctx, &form).await,
         "register" => register(&ctx, &form).await,
+        "await" => renewal::wait(&ctx, &form).await,
+        "renew" => renewal::renew(&ctx, &form).await,
+        "other" => ctx.render(
+            StatusCode::OK,
+            None,
+            Step::Identify {
+                prefix: '0',
+                slug: "",
+            },
+        ),
         _ => ctx.error(StatusCode::BAD_REQUEST, Message::Expired),
     }
 }
@@ -971,7 +1051,7 @@ async fn identify(ctx: &Ctx<'_>, form: &SubmitForm) -> Response {
     let unavailable = || ctx.error(StatusCode::SERVICE_UNAVAILABLE, Message::Unavailable);
     match ctx.client.skin {
         Skin::Cell => match ctx.state.store.find(&candidate).await {
-            Ok(Some(identity)) => ctx.sign_in_as(&identity),
+            Ok(Some(identity)) => ctx.sign_in_as(&identity).await,
             Ok(None) => match ctx.state.store.is_free(&candidate).await {
                 Ok(true) => ctx.register_step(&candidate, None, StatusCode::OK),
                 Ok(false) => ctx.identify_again(
@@ -994,7 +1074,7 @@ async fn identify(ctx: &Ctx<'_>, form: &SubmitForm) -> Response {
                     Err(_) => unavailable(),
                 }
             }
-            Ok(found) if found.len() == 1 => ctx.sign_in_as(&found[0]),
+            Ok(found) if found.len() == 1 => ctx.sign_in_as(&found[0]).await,
             Ok(found) => {
                 let prefixes: Vec<char> = found
                     .iter()
@@ -1044,7 +1124,7 @@ async fn choose(ctx: &Ctx<'_>, form: &SubmitForm) -> Response {
         );
     }
     match ctx.state.store.find(&candidate).await {
-        Ok(Some(identity)) => ctx.sign_in_as(&identity),
+        Ok(Some(identity)) => ctx.sign_in_as(&identity).await,
         Ok(None) => ctx.identify_again(
             StatusCode::UNPROCESSABLE_ENTITY,
             Message::InvalidCredentials,
@@ -1103,7 +1183,11 @@ async fn sign_in(ctx: &Ctx<'_>, form: &SubmitForm) -> Response {
         return retry(StatusCode::UNAUTHORIZED, Message::InvalidCredentials);
     };
     ctx.state.limiter.clear(&address_key);
-    complete(ctx, &identity).await
+    match ctx.state.store.needs_renewal(&identity.subject).await {
+        Ok(true) => renewal::begin(ctx, &identity, true).await,
+        Ok(false) => complete(ctx, &identity).await,
+        Err(_) => ctx.error(StatusCode::SERVICE_UNAVAILABLE, Message::Unavailable),
+    }
 }
 
 async fn register(ctx: &Ctx<'_>, form: &SubmitForm) -> Response {
@@ -1724,7 +1808,103 @@ async fn check_password(
         ));
     };
     state.limiter.clear(&address_key);
-    Ok(identity)
+    // The old password alone does not renew itself here: that takes a product
+    // sign-in, which asks the person's live sessions first.
+    match state.store.needs_renewal(&identity.subject).await {
+        Ok(false) => Ok(identity),
+        Ok(true) => Err(refuse(
+            StatusCode::FORBIDDEN,
+            Message::RenewalNeeded,
+            address,
+        )),
+        Err(_) => Err(refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Message::Unavailable,
+            address,
+        )),
+    }
+}
+
+/// Stores a new password and queues a password-change event for every client
+/// that knows the person, in one transaction. `still_allowed` is asked right
+/// before the write, after the slow hashing.
+async fn replace_password(
+    state: &AppState,
+    identity: &Identity,
+    password: &str,
+    confirm: &str,
+    now: u64,
+    still_allowed: impl Fn() -> bool,
+) -> Result<(), (StatusCode, Message)> {
+    const UNAVAILABLE: (StatusCode, Message) =
+        (StatusCode::SERVICE_UNAVAILABLE, Message::Unavailable);
+    let invalid = |message| (StatusCode::UNPROCESSABLE_ENTITY, message);
+    if password != confirm {
+        return Err(invalid(Message::PasswordsDiffer));
+    }
+    let normalized = state
+        .passwords
+        .validate(password)
+        .map_err(|error| match error {
+            PolicyError::Length => invalid(Message::PasswordLength),
+            PolicyError::Whitespace => invalid(Message::PasswordWhitespace),
+        })?;
+    let (engine, candidate, current) = (
+        state.passwords.clone(),
+        normalized.clone(),
+        identity.password_hash.clone(),
+    );
+    if tokio::task::spawn_blocking(move || engine.verify(&candidate, &current))
+        .await
+        .unwrap_or(false)
+    {
+        return Err(invalid(Message::SamePassword));
+    }
+    let engine = state.passwords.clone();
+    let Ok(Some(new_hash)) = tokio::task::spawn_blocking(move || engine.hash(&normalized)).await
+    else {
+        return Err(UNAVAILABLE);
+    };
+    let known_by = state
+        .store
+        .issued_subjects_of(&identity.subject)
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    let events = crate::security_events::password_changed(&state.config, &known_by, now)
+        .ok_or(UNAVAILABLE)?;
+    if !still_allowed() {
+        return Err((StatusCode::FORBIDDEN, Message::Expired));
+    }
+    match state
+        .store
+        .change_password(
+            &identity.subject,
+            &identity.password_hash,
+            &new_hash,
+            &events,
+            now,
+        )
+        .await
+    {
+        Ok(true) => {}
+        // Changed concurrently since it was checked: the person tries again.
+        Ok(false) => return Err((StatusCode::CONFLICT, Message::InvalidCredentials)),
+        Err(_) => return Err(UNAVAILABLE),
+    }
+    // A code issued before the change would still open a session after it:
+    // every pending code for this person is dropped with the old password.
+    state
+        .codes
+        .lock()
+        .expect("code store lock poisoned")
+        .retain(|_, pending| {
+            pending.subject
+                != state
+                    .keys
+                    .pairwise_subject(&pending.client_id, &identity.subject)
+        });
+    state.accounts.forget(&identity.subject);
+    Ok(())
 }
 
 /// `POST /password`: proves the current password, stores the new one, and
@@ -1757,97 +1937,18 @@ async fn change_password(
                 return render(refusal.status, Some(refusal.message), &refusal.address);
             }
         };
-    let (address, hash) = (identity.pub_dress.clone(), identity.password_hash.clone());
-    if form.new_password != form.new_password_confirm {
-        return render(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Some(Message::PasswordsDiffer),
-            &address,
-        );
-    }
-    let normalized = match state.passwords.validate(&form.new_password) {
-        Ok(value) => value,
-        Err(PolicyError::Length) => {
-            return render(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Some(Message::PasswordLength),
-                &address,
-            );
-        }
-        Err(PolicyError::Whitespace) => {
-            return render(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Some(Message::PasswordWhitespace),
-                &address,
-            );
-        }
-    };
-    let (engine, candidate, current) = (
-        state.passwords.clone(),
-        normalized.clone(),
-        identity.password_hash.clone(),
-    );
-    let same = tokio::task::spawn_blocking(move || engine.verify(&candidate, &current))
-        .await
-        .unwrap_or(false);
-    if same {
-        return render(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Some(Message::SamePassword),
-            &address,
-        );
-    }
-    let engine = state.passwords.clone();
-    let Ok(Some(new_hash)) = tokio::task::spawn_blocking(move || engine.hash(&normalized)).await
-    else {
-        return render(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Some(Message::Unavailable),
-            &address,
-        );
-    };
-    let unavailable = || {
-        render(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Some(Message::Unavailable),
-            &address,
-        )
-    };
-    let Ok(known_by) = state.store.issued_subjects_of(&identity.subject).await else {
-        return unavailable();
-    };
-    let Some(events) = crate::security_events::password_changed(&state.config, &known_by, now)
-    else {
-        return unavailable();
-    };
-    match state
-        .store
-        .change_password(&identity.subject, &hash, &new_hash, &events, now)
-        .await
+    if let Err((status, message)) = replace_password(
+        &state,
+        &identity,
+        &form.new_password,
+        &form.new_password_confirm,
+        now,
+        || true,
+    )
+    .await
     {
-        Ok(true) => {}
-        // Changed concurrently since it was checked: the person tries again.
-        Ok(false) => {
-            return render(
-                StatusCode::CONFLICT,
-                Some(Message::InvalidCredentials),
-                &address,
-            );
-        }
-        Err(_) => return unavailable(),
+        return render(status, Some(message), &identity.pub_dress);
     }
-    // A code issued before the change would still open a session after it:
-    // every pending code for this person is dropped with the old password.
-    {
-        let mut codes = state.codes.lock().expect("code store lock poisoned");
-        codes.retain(|_, pending| {
-            pending.subject
-                != state
-                    .keys
-                    .pairwise_subject(&pending.client_id, &identity.subject)
-        });
-    }
-    state.accounts.forget(&identity.subject);
     let sender = state.events.clone();
     tokio::spawn(async move { sender.deliver_due(now).await });
     page::password_page(

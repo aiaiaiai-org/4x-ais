@@ -314,17 +314,27 @@ pub(super) async fn callback(
     };
     match state.store.identity_for_provider(&verified.account).await {
         Ok(Some(identity)) => {
+            let Ok(renewing) = state.store.needs_renewal(&identity.subject).await else {
+                return fail("temporarily_unavailable");
+            };
+            let signed = state.keys.seal(REQUEST_DOMAIN, &request);
+            let remaining = request.expires_at.saturating_sub(now);
             let ctx = Ctx {
                 state: &state,
                 redirect_origin: origin_of(&request.redirect_uri),
                 request,
                 client,
                 language,
-                signed: "",
+                signed: &signed,
                 now,
                 source: request_source(&headers),
                 telegram_init_data: None,
             };
+            if renewing {
+                let mut response = super::renewal::prove(&ctx, &identity, provider.path());
+                append_cookie(&mut response, &cookie(BROWSER_COOKIE, &browser, remaining));
+                return response;
+            }
             complete_with_method(&ctx, &identity, provider.path()).await
         }
         Ok(None) => {

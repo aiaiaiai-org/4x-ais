@@ -113,6 +113,12 @@ CREATE TABLE IF NOT EXISTS security_event_outbox (
 CREATE INDEX IF NOT EXISTS security_event_outbox_due
 ON security_event_outbox (next_attempt_at);
 
+-- People who must choose a new password at their next sign-in. The row leaves
+-- with the change of the password.
+CREATE TABLE IF NOT EXISTS password_renewals (
+    subject BLOB PRIMARY KEY NOT NULL REFERENCES identities(subject) ON DELETE CASCADE
+) STRICT;
+
 -- One verified Telegram account per person. A null account is a tombstone:
 -- delayed reports cannot restore an older link after a disconnect.
 CREATE TABLE IF NOT EXISTS telegram_links (
@@ -505,7 +511,53 @@ impl Store {
             .connect_with(options)
             .await?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await?;
-        Ok(Self { pool })
+        let store = Self { pool };
+        store.mark_moved_people().await?;
+        Ok(store)
+    }
+
+    /// Once per database: everyone registered before password renewal existed
+    /// chooses a new password. `user_version` remembers that it happened.
+    async fn mark_moved_people(&self) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut *tx)
+            .await?;
+        if version < 1 {
+            sqlx::query(
+                "INSERT OR IGNORE INTO password_renewals (subject) SELECT subject FROM identities",
+            )
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("PRAGMA user_version = 1")
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Whether the person must choose a new password before a sign-in.
+    pub async fn needs_renewal(&self, subject: &[u8; 32]) -> Result<bool, StoreError> {
+        Ok(
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM password_renewals WHERE subject = ?)")
+                .bind(subject.as_slice())
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    pub(crate) async fn identity_of(
+        &self,
+        subject: &[u8; 32],
+    ) -> Result<Option<Identity>, StoreError> {
+        let row = sqlx::query(
+            "SELECT subject, pub_dress, password_hash FROM identities WHERE subject = ?",
+        )
+        .bind(subject.as_slice())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(identity))
     }
 
     pub(crate) async fn bond_profile(
@@ -805,6 +857,10 @@ impl Store {
         if !changed {
             return Ok(false);
         }
+        sqlx::query("DELETE FROM password_renewals WHERE subject = ?")
+            .bind(subject.as_slice())
+            .execute(&mut *transaction)
+            .await?;
         queue_events(&mut transaction, events, now).await?;
         transaction.commit().await?;
         Ok(true)

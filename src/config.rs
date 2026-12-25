@@ -71,6 +71,10 @@ struct ClientRecord {
     /// people, such as a password change (docs/runtime.md).
     #[serde(default)]
     events_uri: Option<String>,
+    /// Where AIS asks the client about its live sessions during a password
+    /// renewal (docs/runtime.md).
+    #[serde(default)]
+    sign_in_uri: Option<String>,
     /// The username of the client's Telegram bot, without `@`. Its sign-in
     /// result page returns to that chat when Telegram does not close it.
     #[serde(default)]
@@ -143,6 +147,9 @@ pub struct Client {
     /// Where security events about the client's people are delivered. A
     /// client without one is not told.
     pub events_uri: Option<Url>,
+    /// Where the client answers about its live sessions. A client without
+    /// one is not asked.
+    pub sign_in_uri: Option<Url>,
     /// The client's Telegram bot username, when it has one.
     pub telegram_bot: Option<String>,
     /// The client's own human-facing entry on the issuer, when it has one.
@@ -170,6 +177,7 @@ const RESERVED_ENTRY_PATHS: &[&str] = &[
     "authorize",
     "token",
     "password",
+    "sign-in",
     "static",
     "family",
     "healthz",
@@ -375,10 +383,8 @@ impl TryFrom<ClientRecord> for Client {
             .product
             .map(|product| parse_product(id, product))
             .transpose()?;
-        let events_uri = record
-            .events_uri
-            .as_deref()
-            .map(|uri| {
+        let endpoint = |name: &str, uri: Option<&str>| {
+            uri.map(|uri| {
                 Url::parse(uri)
                     .ok()
                     .filter(|parsed| {
@@ -388,9 +394,12 @@ impl TryFrom<ClientRecord> for Client {
                             && parsed.password().is_none()
                             && parsed.as_str() == uri
                     })
-                    .ok_or_else(|| format!("{id}: events_uri must be a normalized https URL"))
+                    .ok_or_else(|| format!("{id}: {name} must be a normalized https URL"))
             })
-            .transpose()?;
+            .transpose()
+        };
+        let events_uri = endpoint("events_uri", record.events_uri.as_deref())?;
+        let sign_in_uri = endpoint("sign_in_uri", record.sign_in_uri.as_deref())?;
         if let Some(bot) = &record.telegram_bot {
             // Telegram usernames: 5-32 of [A-Za-z0-9_], a bot's ends in "bot".
             let valid = (5..=32).contains(&bot.len())
@@ -425,6 +434,7 @@ impl TryFrom<ClientRecord> for Client {
             telegram_binding_redirect_uri: record.telegram_binding_redirect_uri,
             product,
             events_uri,
+            sign_in_uri,
             telegram_bot: record.telegram_bot,
             entry,
             publication: record.publication,
