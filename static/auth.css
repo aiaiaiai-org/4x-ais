@@ -351,7 +351,8 @@ body.world-0x1 .ecosystem-auth-panel::after {
   pointer-events: none;
 }
 body.world-0x1 .ecosystem-auth-panel::before {
-  background: linear-gradient(180deg, rgba(120, 108, 128, 0.62) 0%, rgba(72, 76, 102, 0.74) 30%, rgba(62, 68, 94, 0.78) 72%, rgba(94, 82, 100, 0.7) 100%);
+  /* Smoked enough that the small print keeps 4.5:1 with the bright sky behind. */
+  background: linear-gradient(180deg, rgba(88, 80, 104, 0.84) 0%, rgba(66, 70, 96, 0.84) 34%, rgba(58, 63, 88, 0.86) 74%, rgba(76, 66, 84, 0.84) 100%);
   -webkit-backdrop-filter: blur(20px) saturate(1.15);
   backdrop-filter: blur(20px) saturate(1.15);
   box-shadow:
