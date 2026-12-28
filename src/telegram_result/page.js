@@ -70,8 +70,9 @@
   var note = document.getElementById('note');
   var root = document.documentElement;
   var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  send('web_app_set_header_color', { color: '#6f7fc4' });
-  send('web_app_set_background_color', { color: '#6f7fc4' });
+  // The sky at the top edge of the picture, and the world's own ground colour.
+  send('web_app_set_header_color', { color: '#d2bdcf' });
+  send('web_app_set_background_color', { color: '#3d4778' });
 
   // Avaia flies to the right corner once the sign-in runs and home again
   // when it went well. A flight waits for the one before it to land, and her
@@ -116,6 +117,8 @@
     var stages = Array.prototype.slice.call(list.children);
     if (reduced) {
       root.classList.remove('playing');
+      // The whole list is in view at once, so it takes its final place.
+      show(list, stages.length);
       haptic('success');
       closeSoon();
       return;

@@ -36,6 +36,10 @@ const SECRET: &str = "a-client-secret-of-thirty-two-bytes!";
 const EVENTS_URI: &str = "https://0x1.invalid/api/v1/ais/events";
 const PASSWORD: &str = "correct horse battery";
 const VERIFIER: &str = "a-pkce-verifier-that-is-long-enough-for-rfc-7636";
+/// "aiaiaiai AIS × 0x1" as the 0x1 world writes it: the product is a badge at
+/// the far end, and the sign between them is there for screen readers.
+const ONE_KICKER: &str = "<span class=\"world-wordmark\">aiaiaiai AIS</span>\
+    <span class=\"visually-hidden\"> × </span><span class=\"auth-product-name\">0x1</span>";
 
 const MARKET_KEY: [u8; 32] = [11; 32];
 const HUB_KEY: [u8; 32] = [12; 32];
@@ -114,6 +118,13 @@ struct Reply {
     status: StatusCode,
     headers: HeaderMap,
     body: String,
+}
+
+async fn send_raw(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let (status, headers) = (response.status(), response.headers().clone());
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, headers, body.to_vec())
 }
 
 async fn send(app: &Router, request: Request<Body>) -> Reply {
@@ -595,11 +606,7 @@ async fn product_scoped_0x1_entry_keeps_oidc_verification_and_subject_isolation(
     // Entry is pinned to 0x1 without allowing the caller to override the client.
     let reply = send(&app, get(&format!("/0x1?{}", url.query().unwrap()))).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    assert!(
-        reply
-            .body
-            .contains("aiaiaiai AIS × <span class=\"auth-product-name\">0x1</span>")
-    );
+    assert!(reply.body.contains(ONE_KICKER), "{}", reply.body);
     let flow = Flow {
         client_id: "0x1",
         callback: ONE_CALLBACK,
@@ -680,9 +687,229 @@ async fn direct_0x1_entry_is_visible_but_never_starts_authentication() {
     )
     .await;
     assert_eq!(ukrainian.status, StatusCode::OK);
-    assert!(ukrainian.body.contains("Вхід до 0x1"));
+    assert!(ukrainian.body.contains("Увійти в 0x1"));
     assert!(ukrainian.headers.get(header::LOCATION).is_none());
     assert!(set_cookie(&ukrainian.headers, "__Host-ais_authz").is_none());
+}
+
+/// The page in the given language, as the browser asks for it.
+fn get_in(uri: &str, language: &str) -> Request<Body> {
+    Request::get(uri)
+        .header(header::HOST, HOST_NAME)
+        .header(header::ACCEPT_LANGUAGE, language)
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn every_page_speaks_the_language_it_claims() {
+    let app = app().await;
+    for (asked, lang, one, market, accounts, change) in [
+        (
+            "en-US",
+            "en",
+            "Sign in to 0x1",
+            "Sign in to 0xda-market",
+            "Connected profiles",
+            "Change the password",
+        ),
+        (
+            "uk-UA,uk;q=0.9",
+            "uk",
+            "Увійти в 0x1",
+            "Вхід до 0xda-market",
+            "Підключені профілі",
+            "Зміна пароля",
+        ),
+        (
+            "ru-RU,ru;q=0.9",
+            "ru",
+            "Вход в 0x1",
+            "Вход в 0xda-market",
+            "Подключённые профили",
+            "Смена пароля",
+        ),
+        // A primary subtag that only begins like a known one is not it.
+        (
+            "ukx",
+            "en",
+            "Sign in to 0x1",
+            "Sign in to 0xda-market",
+            "Connected profiles",
+            "Change the password",
+        ),
+    ] {
+        for (uri, words) in [
+            ("/0x1", one),
+            ("/market", market),
+            ("/accounts", accounts),
+            ("/password?client_id=0x1", change),
+        ] {
+            let page = send(&app, get_in(uri, asked)).await;
+            assert_eq!(page.status, StatusCode::OK, "{uri}");
+            assert!(
+                page.body.contains(&format!("<html lang=\"{lang}\"")),
+                "{uri} {asked}: {}",
+                page.body
+            );
+            assert!(page.body.contains(words), "{uri} {asked}: {}", page.body);
+        }
+    }
+}
+
+/// The city behind the glass follows the language; the pictures are this
+/// origin's own, known by name, and only this world's pages may load them.
+#[tokio::test]
+async fn the_0x1_world_shows_a_city_from_its_own_pictures() {
+    let app = app().await;
+    for (language, place, stranger) in [
+        ("en", "kyiv", "petersburg"),
+        ("uk", "kyiv", "petersburg"),
+        ("ru", "petersburg", "kyiv"),
+    ] {
+        let page = send(&app, get_in("/0x1", language)).await;
+        assert!(page.body.contains(&format!("world-scene--{place}")));
+        assert!(page.body.contains(&format!("world-map--{place}")));
+        assert!(!page.body.contains(stranger), "{language}");
+        let csp = page.headers.get("content-security-policy").unwrap();
+        assert!(csp.to_str().unwrap().contains("img-src 'self';"));
+    }
+    let market = send(&app, get("/market")).await;
+    let csp = market.headers.get("content-security-policy").unwrap();
+    assert!(!csp.to_str().unwrap().contains("img-src"));
+
+    // Every picture the stylesheet names is served, and nothing else is.
+    let styles = send(&app, get("/static/auth.css")).await.body;
+    let mut named: Vec<&str> = styles
+        .split("url('/static/world/")
+        .skip(1)
+        .filter_map(|rest| rest.split('\'').next())
+        .collect();
+    named.sort_unstable();
+    named.dedup();
+    let mut kept: Vec<&str> = crate::page::WORLD_PICTURES
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    kept.sort_unstable();
+    assert_eq!(named, kept);
+    for name in named {
+        let picture = send_raw(&app, get(&format!("/static/world/{name}"))).await;
+        assert_eq!(picture.0, StatusCode::OK, "{name}");
+        assert_eq!(picture.1.get(header::CONTENT_TYPE).unwrap(), "image/webp");
+        assert_eq!(picture.1.get("x-content-type-options").unwrap(), "nosniff");
+        assert_eq!(&picture.2[8..12], b"WEBP", "{name}");
+    }
+    for uri in [
+        "/static/world/README.md",
+        "/static/world/",
+        "/static/world/nope.webp",
+        "/static/world/..%2Fauth.css",
+    ] {
+        let reply = send(&app, get(uri)).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
+/// The page offers Telegram exactly where `provider=telegram` would be taken,
+/// and the offer is the product's own request: nothing added, nothing lost.
+#[tokio::test]
+async fn telegram_is_offered_only_where_this_request_can_continue_through_it() {
+    const WAY: &str = "class=\"world-secondary\" href=\"";
+    let app = crate::issuer::router_for_provider_test(
+        provider_test_config(),
+        Store::connect("sqlite::memory:").await.expect("store"),
+    );
+    let flow = open(&app, "0x1", ONE_CALLBACK, None).await;
+    let href = flow
+        .page
+        .split(WAY)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("a way in through Telegram")
+        .replace("&amp;", "&");
+    let offered = Url::parse(ISSUER).unwrap().join(&href).unwrap();
+    assert_eq!(offered.path(), "/authorize");
+    for (key, value) in [
+        ("response_type", "code"),
+        ("client_id", "0x1"),
+        ("redirect_uri", ONE_CALLBACK),
+        ("scope", "openid pub_dress"),
+        ("state", "the-state"),
+        ("nonce", flow.nonce.as_str()),
+        ("code_challenge", code_challenge(VERIFIER).as_str()),
+        ("code_challenge_method", "S256"),
+        ("provider", "telegram"),
+    ] {
+        assert_eq!(query(&offered, key).as_deref(), Some(value), "{key}");
+    }
+    let upstream = send(&app, get(&href)).await;
+    assert_eq!(
+        location(&upstream.headers).host_str(),
+        Some("oauth.telegram.org")
+    );
+
+    // It stays next to the password and leaves the new account alone.
+    let refused = flow
+        .post(
+            &app,
+            &[
+                ("step", "sign_in"),
+                ("pub_dress", "0x0nobody"),
+                ("password", PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert!(refused.body.contains(WAY), "{}", refused.body);
+    let register = flow
+        .post(
+            &app,
+            &[("step", "identify"), ("prefix", "0"), ("slug", "nobody")],
+        )
+        .await;
+    assert!(register.body.contains("name=\"assignment\""));
+    assert!(!register.body.contains(WAY));
+
+    // A page held to one address stays with its password: Telegram could
+    // answer for another one.
+    let (_, registered) = register_cell_for(&app, "0x1", "0", "held").await;
+    let hint = set_cookie(&registered.headers, "__Host-ais_hint").expect("hint");
+    let held = open_with_resume(&app, "0x1", ONE_CALLBACK, Some(&hint), Some("0x0held")).await;
+    assert_eq!(hidden(&held.page, "step"), "sign_in");
+    assert!(!held.page.contains(WAY));
+
+    // Other products, the predecessor client and an AIS without the provider
+    // would be refused, so they are not offered it.
+    for (client_id, callback) in [("prism", PRISM_CALLBACK), ("nilx-one", ONE_CALLBACK)] {
+        let other = open(&app, client_id, callback, None).await;
+        assert!(!other.page.contains(WAY), "{client_id}");
+    }
+    let without = open(&self::app().await, "0x1", ONE_CALLBACK, None).await;
+    assert!(!without.page.contains(WAY));
+}
+
+/// What needs a script is hidden until that script is there.
+#[tokio::test]
+async fn the_0x1_form_works_before_its_scripts_do() {
+    let app = app().await;
+    let flow = open(&app, "0x1", ONE_CALLBACK, None).await;
+    assert!(
+        flow.page
+            .contains("<fieldset hidden disabled data-saved-login>")
+    );
+    let eye = flow
+        .page
+        .split("data-password-eye")
+        .nth(1)
+        .and_then(|rest| rest.split('>').next())
+        .expect("the eye button");
+    assert!(eye.ends_with(" hidden"), "{eye}");
+    assert!(flow.page.contains("data-entry-label=\"Sign in\""));
+    assert!(flow.page.contains("</svg>Continue</button>"));
+    for id in ["slug", "password"] {
+        assert!(flow.page.contains(&format!("<label for=\"{id}\">")));
+    }
 }
 
 /// Only 0x1 clients get the world skin. Cell entry loads the credential
@@ -1023,10 +1250,7 @@ async fn the_cell_page_offers_the_whole_prefix_as_one_choice() {
         !flow.page.contains("class=\"address-prefix\""),
         "no separate fixed 0x"
     );
-    assert!(
-        flow.page
-            .contains("aiaiaiai AIS × <span class=\"auth-product-name\">0x1</span>")
-    );
+    assert!(flow.page.contains(ONE_KICKER), "{}", flow.page);
 }
 
 #[tokio::test]
@@ -3218,10 +3442,7 @@ async fn a_password_change_tells_every_product_that_knows_the_person() {
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.body.contains("action=\"/password\""), "{}", page.body);
     assert!(page.body.contains("value=\"0x0sky\""));
-    assert!(
-        page.body
-            .contains("aiaiaiai AIS × <span class=\"auth-product-name\">0x1")
-    );
+    assert!(page.body.contains(ONE_KICKER), "{}", page.body);
 
     let new = "a brand new passphrase";
     let attempt = |current: &'static str, next: &'static str, again: &'static str| {

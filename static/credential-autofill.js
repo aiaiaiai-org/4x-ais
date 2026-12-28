@@ -35,12 +35,15 @@
     username.name = 'pub_dress';
     entry.hidden = false;
     entry.disabled = false;
-    continueLabel = button.lastChild.textContent;
+    // Both fields are in sight from here on, so a page may name the action at
+    // once instead of the step.
+    continueLabel = button.dataset.entryLabel || button.lastChild.textContent;
   }
 
   function updateButton() {
     if (entry) button.lastChild.textContent = password.value ? button.dataset.loginLabel : continueLabel;
   }
+  updateButton();
 
   function closeChoices() {
     choices?.remove();
