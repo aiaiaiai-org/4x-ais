@@ -57,12 +57,13 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 bash scripts/smoke.sh
+bash scripts/test-export.sh
 ```
 
 `.github/workflows/publish.yml` publishes `ghcr.io/aiaiaiai-org/4x-ais:<commit>`
 from public `master` and attests it. While the repository is private it stops
-before the push. This workflow publishes an artifact; Railway builds and
-deploys `master` directly, serving `auth.aiaiaiai.org` independently of
-`aiaiaiai-org/infra`.
+before the push. This workflow publishes an artifact;
+`aiaiaiai-org/infra` delivers it to the host of `auth.aiaiaiai.org` on an
+explicit dispatch.
 
 Licensed under Apache-2.0 (`LICENSE`, `NOTICE`).

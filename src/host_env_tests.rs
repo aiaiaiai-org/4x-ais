@@ -23,6 +23,15 @@ fn runtime_env(directory: &Path) -> std::path::PathBuf {
 }
 
 fn run(directory: &Path, volume: Volume) -> std::process::Output {
+    run_as(directory, volume, "yes")
+}
+
+/// Infra's deploy never sets `AIS_MINT_SECRETS`; only a new installation does.
+fn deploy(directory: &Path, volume: Volume) -> std::process::Output {
+    run_as(directory, volume, "")
+}
+
+fn run_as(directory: &Path, volume: Volume, mint: &str) -> std::process::Output {
     let provider = directory.join("provider.env");
     std::fs::write(&provider, "").unwrap();
     let bin = directory.join("bin");
@@ -49,6 +58,7 @@ fn run(directory: &Path, volume: Volume) -> std::process::Output {
         .arg(runtime_env(directory))
         .arg(provider)
         .env("PATH", path)
+        .env("AIS_MINT_SECRETS", mint)
         .env(
             "FAKE_VOLUME",
             if volume == Volume::Exists {
@@ -184,8 +194,52 @@ fn the_secrets_are_generated_once_and_kept_across_redeploys() {
     let first = read(directory.path());
     // A redeploy: the file and the volume both exist. None of the three changes:
     // a new one would change every `sub`, every password check or every token.
-    assert!(run(directory.path(), Volume::Exists).status.success());
+    assert!(deploy(directory.path(), Volume::Exists).status.success());
     assert_eq!(read(directory.path()), first);
+}
+
+#[test]
+fn a_deploy_never_mints_the_secrets_of_a_service_that_was_not_imported() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = deploy(directory.path(), Volume::Absent);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("never mints"));
+    assert!(!runtime_env(directory.path()).exists());
+}
+
+#[test]
+fn provider_credentials_survive_a_redeploy_and_half_a_pair_stops_it() {
+    for (id, secret) in [
+        (
+            "AIS_TELEGRAM_OAUTH_CLIENT_ID",
+            "AIS_TELEGRAM_OAUTH_CLIENT_SECRET",
+        ),
+        (
+            "AIS_DISCORD_OAUTH_CLIENT_ID",
+            "AIS_DISCORD_OAUTH_CLIENT_SECRET",
+        ),
+        ("AIS_THREADS_APP_ID", "AIS_THREADS_APP_SECRET"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        assert!(run(directory.path(), Volume::Absent).status.success());
+        let mut values = read(directory.path());
+        values.insert(id.to_owned(), "1234567890".to_owned());
+        values.insert(secret.to_owned(), "a=provider+secret/value".to_owned());
+        write(directory.path(), &values);
+        assert!(deploy(directory.path(), Volume::Exists).status.success());
+        assert_eq!(read(directory.path()), values);
+
+        for missing in [id, secret] {
+            let mut half = values.clone();
+            half.remove(missing);
+            let broken = write(directory.path(), &half);
+            assert!(!deploy(directory.path(), Volume::Exists).status.success());
+            assert_eq!(
+                std::fs::read_to_string(runtime_env(directory.path())).unwrap(),
+                broken
+            );
+        }
+    }
 }
 
 #[test]
