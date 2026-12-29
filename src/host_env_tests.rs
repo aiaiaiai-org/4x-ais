@@ -208,6 +208,25 @@ fn a_deploy_never_mints_the_secrets_of_a_service_that_was_not_imported() {
 }
 
 #[test]
+fn the_telegram_client_id_survives_a_redeploy_and_its_old_secret_does_not() {
+    let directory = tempfile::tempdir().unwrap();
+    assert!(run(directory.path(), Volume::Absent).status.success());
+    let mut values = read(directory.path());
+    values.insert(
+        "AIS_TELEGRAM_OAUTH_CLIENT_ID".to_owned(),
+        "1234567890".to_owned(),
+    );
+    let kept = values.clone();
+    values.insert(
+        "AIS_TELEGRAM_OAUTH_CLIENT_SECRET".to_owned(),
+        "no-longer-read".to_owned(),
+    );
+    write(directory.path(), &values);
+    assert!(deploy(directory.path(), Volume::Exists).status.success());
+    assert_eq!(read(directory.path()), kept);
+}
+
+#[test]
 fn provider_credentials_survive_a_redeploy_and_half_a_pair_stops_it() {
     for (id, secret) in [
         (
