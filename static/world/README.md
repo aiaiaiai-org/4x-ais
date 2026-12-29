@@ -25,7 +25,8 @@ Saint Petersburg for Russian.
 They are cut out of the owner's two mockups of this page. What the mockup's own
 panel, fields and lettering covered was painted in, and the scenes were widened
 past the mockup's edges, so those parts are an approximation and not a
-photograph of either city.
+photograph of either city. The coat of arms the Kyiv mockup shows on the map and
+on the cloth is left out on purpose.
 
 To replace one, keep its name and proportions. A picture of another size works
 as long as the proportions hold, except that `auth.css` names the proportions of
