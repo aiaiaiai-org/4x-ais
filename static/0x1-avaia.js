@@ -20,4 +20,27 @@
     clearTimeout(timer);
     form.dataset.avaiaMood = initial;
   });
+
+  // The look at a typed password. The server keeps the button hidden, so
+  // without this script nobody meets a button that does nothing.
+  for (const eye of form.querySelectorAll('[data-password-eye]')) {
+    const password = eye.closest('.password-field').querySelector('input');
+    const show = (shown) => {
+      password.type = shown ? 'text' : 'password';
+      eye.setAttribute('aria-pressed', String(shown));
+    };
+    password.autocapitalize = 'none';
+    password.spellcheck = false;
+    eye.hidden = false;
+    eye.addEventListener('click', () => show(password.type === 'password'));
+    // Looking is not signing in: this is not the gesture that lets a filled
+    // password send the form.
+    for (const gesture of ['pointerdown', 'touchstart', 'keydown']) {
+      eye.addEventListener(gesture, (event) => event.stopPropagation(), { passive: true });
+    }
+    // Password managers save from a password field, and a page restored from
+    // history must not show what was typed.
+    form.addEventListener('submit', () => show(false));
+    window.addEventListener('pagehide', () => show(false));
+  }
 })();

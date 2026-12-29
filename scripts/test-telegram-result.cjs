@@ -19,12 +19,14 @@ function page({ hash = '#state=' + 's'.repeat(32), answers = [], reduced = false
   const element = () => {
     const classes = new Set();
     const listeners = new Map();
+    const properties = new Map();
     return {
+      properties,
       hidden: false,
       textContent: '',
       children: [],
       classList: { add: (...names) => names.forEach((n) => classes.add(n)), remove: (n) => classes.delete(n) },
-      style: { setProperty() {} },
+      style: { setProperty: (name, value) => properties.set(name, value) },
       addEventListener(name, handler) { listeners.set(name, handler); },
       click() { if (!this.hidden) listeners.get('click')?.(); },
     };
@@ -62,6 +64,7 @@ function page({ hash = '#state=' + 's'.repeat(32), answers = [], reduced = false
   vm.runInNewContext(source, context);
   return {
     body,
+    nodes,
     events,
     clickBack() { nodes.back.click(); },
     async advance(ms) {
@@ -133,6 +136,14 @@ test('without a recorded state she never flies and is sad at once', async () => 
   await p.advance(10);
   assert.equal(p.body.dataset.avaiaAt, undefined);
   assert.equal(p.body.dataset.avaiaMood, 'sad');
+});
+
+test('with reduced motion the finished list stands in its final place', async () => {
+  const p = page({ reduced: true, answers: [{ stage: 'waiting' }, { stage: 'signed_in' }] });
+  await p.advance(100);
+  assert.equal(p.nodes.stages.properties.get('--shown'), '1');
+  await p.advance(1500);
+  assert.equal(p.nodes.stages.properties.get('--shown'), '4');
 });
 
 test('with reduced motion she does not fly and her face changes at once', async () => {

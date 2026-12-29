@@ -73,7 +73,9 @@ in the AIS client registry.
 | Telegram | `AIS_TELEGRAM_OAUTH_CLIENT_ID`, `AIS_TELEGRAM_OAUTH_CLIENT_SECRET` | `https://auth.aiaiaiai.org/0x1/provider/telegram/callback` |
 | Discord | `AIS_DISCORD_OAUTH_CLIENT_ID`, `AIS_DISCORD_OAUTH_CLIENT_SECRET` | `https://auth.aiaiaiai.org/0x1/provider/discord/callback` |
 
-Discovery advertises the enabled providers in `0x1_providers_supported`.
+Discovery advertises the enabled providers in `0x1_providers_supported`, and
+the 0x1 sign-in page shows its Telegram button only while Telegram is one of
+them.
 Telegram requires the RS256 ID token and the `openid profile` scopes. The
 profile `id` is the Telegram user id, as a JSON number or a canonical decimal
 string.

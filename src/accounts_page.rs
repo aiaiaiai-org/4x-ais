@@ -20,30 +20,35 @@ pub(crate) enum Notice {
 }
 
 impl Notice {
-    fn text(self, uk: bool) -> &'static str {
-        let (en, ukr) = match self {
+    fn text(self, language: Language) -> &'static str {
+        let (en, uk, ru) = match self {
             Self::NotConnected => (
                 "Threads did not confirm the profile. Nothing was connected.",
                 "Threads не підтвердив профіль. Нічого не підключено.",
+                "Threads не подтвердил профиль. Ничего не подключено.",
             ),
             Self::SomeoneElses => (
                 "This profile is connected to another account. Disconnect it there first.",
                 "Цей профіль підключено до іншого акаунта. Спершу відключіть його там.",
+                "Этот профиль подключён к другому аккаунту. Сначала отключите его там.",
             ),
             Self::MainTaken => (
                 "You already have a main profile. Connect this one as managed.",
                 "Головний профіль у вас уже є. Підключіть цей як керований.",
+                "Главный профиль у вас уже есть. Подключите этот как управляемый.",
             ),
             Self::NoSuchProfile => (
                 "This profile is no longer connected.",
                 "Цей профіль уже не підключено.",
+                "Этот профиль уже не подключён.",
             ),
             Self::Unavailable => (
                 "Nothing was changed. Try again shortly.",
                 "Нічого не змінено. Спробуйте трохи згодом.",
+                "Ничего не изменено. Попробуйте чуть позже.",
             ),
         };
-        if uk { ukr } else { en }
+        language.pick(en, uk, ru)
     }
 }
 
@@ -60,11 +65,11 @@ pub(crate) struct Overview<'a> {
 }
 
 fn shell(language: Language, status: StatusCode, content: &str) -> Response {
-    let heading = if language == Language::Ukrainian {
-        "Підключені профілі"
-    } else {
-        "Connected profiles"
-    };
+    let heading = language.pick(
+        "Connected profiles",
+        "Підключені профілі",
+        "Подключённые профили",
+    );
     let body = format!("<p class=\"surface-kicker\">aiaiaiai AIS</p><h1>{heading}</h1>{content}");
     document(
         language,
@@ -88,12 +93,13 @@ pub(crate) fn sign_in(
     address: &str,
     form: &str,
 ) -> Response {
-    let uk = language == Language::Ukrainian;
-    let (why, password, submit) = if uk {
-        ("Увійдіть, щоб побачити свої профілі.", "Пароль", "Увійти")
-    } else {
-        ("Sign in to see your profiles.", "Password", "Sign in")
-    };
+    let why = language.pick(
+        "Sign in to see your profiles.",
+        "Увійдіть, щоб побачити свої профілі.",
+        "Войдите, чтобы увидеть свои профили.",
+    );
+    let password = language.pick("Password", "Пароль", "Пароль");
+    let submit = language.pick("Sign in", "Увійти", "Войти");
     let notice = message
         .map(|message| alert(message.text(language)))
         .unwrap_or_default();
@@ -134,37 +140,31 @@ fn action(csrf: &str, path: &str, fields: &[(&str, &str)], label: &str) -> Strin
     )
 }
 
-fn confirmation(view: &Overview<'_>, profile: &VerifiedProfile, proof: &str, uk: bool) -> String {
+fn confirmation(view: &Overview<'_>, profile: &VerifiedProfile, proof: &str) -> String {
+    let t = |en: &'static str, uk: &'static str, ru: &'static str| view.language.pick(en, uk, ru);
     let has_main = view
         .profiles
         .iter()
         .any(|held| held.level == ProfileLevel::Main && held.account_id != profile.account_id);
-    let question = if uk {
-        format!(
-            "Підключити {} @{} до {}?",
-            profile.provider.name(),
-            profile.username,
-            view.pub_dress
-        )
-    } else {
-        format!(
-            "Connect {} @{} to {}?",
-            profile.provider.name(),
-            profile.username,
-            view.pub_dress
-        )
-    };
-    let managed = if uk {
-        "Підключити як керований"
-    } else {
-        "Connect as managed"
-    };
-    let main = if uk {
-        "Підключити як головний"
-    } else {
-        "Connect as my main profile"
-    };
-    let cancel = if uk { "Скасувати" } else { "Cancel" };
+    let question = format!(
+        "{} {} @{} {} {}?",
+        t("Connect", "Підключити", "Подключить"),
+        profile.provider.name(),
+        profile.username,
+        t("to", "до", "к"),
+        view.pub_dress
+    );
+    let managed = t(
+        "Connect as managed",
+        "Підключити як керований",
+        "Подключить как управляемый",
+    );
+    let main = t(
+        "Connect as my main profile",
+        "Підключити як головний",
+        "Подключить как главный",
+    );
+    let cancel = t("Cancel", "Скасувати", "Отменить");
     let mut content = format!("<section class=\"profile\"><h2>{}</h2>", escape(&question));
     if !has_main {
         content += &action(
@@ -184,12 +184,11 @@ fn confirmation(view: &Overview<'_>, profile: &VerifiedProfile, proof: &str, uk:
     content + "</section>"
 }
 
-fn profile_card(view: &Overview<'_>, profile: &ConnectedProfile, uk: bool) -> String {
-    let level = match (profile.level, uk) {
-        (ProfileLevel::Main, true) => "головний",
-        (ProfileLevel::Main, false) => "main",
-        (ProfileLevel::Managed, true) => "керований",
-        (ProfileLevel::Managed, false) => "managed",
+fn profile_card(view: &Overview<'_>, profile: &ConnectedProfile) -> String {
+    let t = |en: &'static str, uk: &'static str, ru: &'static str| view.language.pick(en, uk, ru);
+    let level = match profile.level {
+        ProfileLevel::Main => t("main", "головний", "главный"),
+        ProfileLevel::Managed => t("managed", "керований", "управляемый"),
     };
     let mut card = format!(
         "<section class=\"profile\"><h2>@{}</h2><p class=\"identity-status\">{} · {level}</p>",
@@ -205,12 +204,20 @@ fn profile_card(view: &Overview<'_>, profile: &ConnectedProfile, uk: bool) -> St
         .map(|id| (id.as_str(), id.as_str()));
     for (id, name) in view.products.iter().copied().chain(gone) {
         let allowed = profile.products.iter().any(|held| held == id);
-        let label = match (allowed, uk) {
-            (true, true) => format!("Заборонити {name} публікувати"),
-            (true, false) => format!("Stop {name} from publishing"),
-            (false, true) => format!("Дозволити {name} публікувати"),
-            (false, false) => format!("Let {name} publish"),
-        };
+        let label = if allowed {
+            t(
+                "Stop {name} from publishing",
+                "Заборонити {name} публікувати",
+                "Запретить {name} публиковать",
+            )
+        } else {
+            t(
+                "Let {name} publish",
+                "Дозволити {name} публікувати",
+                "Разрешить {name} публиковать",
+            )
+        }
+        .replace("{name}", name);
         card += &action(
             view.csrf,
             "permission",
@@ -226,52 +233,46 @@ fn profile_card(view: &Overview<'_>, profile: &ConnectedProfile, uk: bool) -> St
         view.csrf,
         "disconnect",
         &[("profile", &profile.id)],
-        if uk {
-            "Відключити"
-        } else {
-            "Disconnect"
-        },
+        t("Disconnect", "Відключити", "Отключить"),
     );
     card + "</section>"
 }
 
 pub(crate) fn overview(view: &Overview<'_>, status: StatusCode) -> Response {
-    let uk = view.language == Language::Ukrainian;
+    let t = |en: &'static str, uk: &'static str, ru: &'static str| view.language.pick(en, uk, ru);
     let mut content = format!(
         "<p class=\"identity-status\">{}</p>",
         escape(view.pub_dress)
     );
     if let Some(notice) = view.notice {
-        content += &alert(notice.text(uk));
+        content += &alert(notice.text(view.language));
     }
     if let Some((profile, proof)) = view.pending {
-        content += &confirmation(view, profile, proof, uk);
+        content += &confirmation(view, profile, proof);
     }
     for profile in view.profiles {
-        content += &profile_card(view, profile, uk);
+        content += &profile_card(view, profile);
     }
     if view.profiles.is_empty() && view.pending.is_none() {
-        content += if uk {
-            "<p class=\"identity-status\">Ще нічого не підключено.</p>"
-        } else {
-            "<p class=\"identity-status\">Nothing is connected yet.</p>"
-        };
+        content += &format!(
+            "<p class=\"identity-status\">{}</p>",
+            t(
+                "Nothing is connected yet.",
+                "Ще нічого не підключено.",
+                "Пока ничего не подключено.",
+            )
+        );
     }
     if view.can_connect && view.pending.is_none() {
         content += &format!(
             "<p><a class=\"text-action\" href=\"/accounts/threads/start\">{}</a></p>",
-            if uk {
-                "Підключити Threads"
-            } else {
-                "Connect Threads"
-            }
+            t(
+                "Connect Threads",
+                "Підключити Threads",
+                "Подключить Threads"
+            )
         );
     }
-    content += &action(
-        view.csrf,
-        "sign-out",
-        &[],
-        if uk { "Вийти" } else { "Sign out" },
-    );
+    content += &action(view.csrf, "sign-out", &[], t("Sign out", "Вийти", "Выйти"));
     shell(view.language, status, &content)
 }

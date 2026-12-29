@@ -183,6 +183,20 @@ impl ProviderFlows {
     }
 }
 
+/// Whether this request can continue through the provider. The sign-in page
+/// asks before it offers the way in, so it never shows a button that `start`
+/// would refuse.
+pub(super) fn offers(state: &AppState, request: &AuthorizationRequest, provider: Provider) -> bool {
+    state.config.provider_clients.enabled(provider) && accepts(request)
+}
+
+fn accepts(request: &AuthorizationRequest) -> bool {
+    request.client_id == "0x1"
+        && request.telegram_binding_hint.is_none()
+        && Url::parse(&request.redirect_uri)
+            .is_ok_and(|callback| callback.path() == "/api/v1/auth/aiaiaiai/callback")
+}
+
 pub(super) fn start(
     state: &AppState,
     request: AuthorizationRequest,
@@ -194,11 +208,7 @@ pub(super) fn start(
     let Some(credentials) = state.config.provider_clients.get(provider) else {
         return fail("temporarily_unavailable");
     };
-    if request.client_id != "0x1"
-        || request.telegram_binding_hint.is_some()
-        || !Url::parse(&request.redirect_uri)
-            .is_ok_and(|callback| callback.path() == "/api/v1/auth/aiaiaiai/callback")
-    {
+    if !accepts(&request) {
         return fail("invalid_request");
     }
     if !state.limiter.allow(

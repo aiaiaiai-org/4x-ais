@@ -87,6 +87,37 @@ The header names the product, as `aiaiaiai AIS × <product>`. The prefix is a
 presentation choice only: the same `pub_dress` format and the same identity
 underneath.
 
+Every page follows the browser's first language: Ukrainian, Russian, and
+English for any other.
+
+### The 0x1 world
+
+The 0x1 client opens in its own world: a glass panel over an evening river
+city, the Avaia leaning on its corner, a hologram of the city below. It is a
+skin over the same markup, fields and flow (`body.world-0x1` in
+`static/auth.css`), and no other product's page changes with it.
+
+- The city follows the language: Kyiv for Ukrainian and English, Saint
+  Petersburg for Russian. The pictures and their origin are described in
+  [static/world/README.md](../static/world/README.md).
+- The header is the same `aiaiaiai AIS × 0x1`; the product stands apart as a
+  badge, and `×` is there for screen readers only.
+- Gold is the way in, cyan the other one. **Telegram** is offered only when
+  this very request could continue through it (`provider::offers`): the 0x1
+  client, a PKCE request, and Telegram configured as a provider
+  ([runtime](runtime.md#0x1-provider-sign-in)). A page held to one address does
+  not offer it, because Telegram may answer for another one. Where it cannot
+  work there is no button.
+- The entry step says how a new person starts, since the button reads
+  *Sign in*: a new name without a password.
+- The Avaia's face follows the sign-in (neutral, impatient, happy, sad), and
+  she shuts her eyes while a password is shown.
+- What needs a script stays hidden until that script runs. Without one the
+  page asks for the name first and the password on the next step, as before.
+- `/0x1/telegram/result` plays the end of a chat sign-in in the same scene. It
+  carries its own copy of the styles, because only that page's hashed style may
+  run there; change the two together.
+
 ## Prefix rules
 
 - Any hex digit `0`–`f` is valid, so there are sixteen prefixes, `0x0`–`0xf`.

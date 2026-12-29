@@ -9,7 +9,7 @@ const vm = require('node:vm');
 
 const source = readFileSync(join(__dirname, '../static/credential-autofill.js'), 'utf8');
 
-function harness({ fixed = false, error = false, valid = true, cell = false, rememberedBody = '' } = {}) {
+function harness({ fixed = false, error = false, valid = true, cell = false, rememberedBody = '', entryLabel } = {}) {
   const frames = [];
   const submissions = [];
   let isAutofilled = false;
@@ -46,7 +46,7 @@ function harness({ fixed = false, error = false, valid = true, cell = false, rem
   password.matches = (query) => query === ':-webkit-autofill' && isAutofilled;
   const button = element();
   button.lastChild = { textContent: 'Continue' };
-  button.dataset = { loginLabel: 'Sign in' };
+  button.dataset = { loginLabel: 'Sign in', entryLabel };
   const address = fixed ? element('0x0sky') : null;
   const form = element();
   form.querySelector = (query) => {
@@ -103,6 +103,24 @@ function harness({ fixed = false, error = false, valid = true, cell = false, rem
     flush() { while (frames.length) frames.shift()(); },
   };
 }
+
+test('the entry button names the step, then the action once a password is there', () => {
+  const page = harness({ cell: true });
+  assert.equal(page.button.lastChild.textContent, 'Continue');
+  page.type('manual password');
+  assert.equal(page.button.lastChild.textContent, 'Sign in');
+  page.type('');
+  assert.equal(page.button.lastChild.textContent, 'Continue');
+});
+
+test('a page may name the action as soon as both fields are in sight', () => {
+  const page = harness({ cell: true, entryLabel: 'Sign in' });
+  assert.equal(page.button.lastChild.textContent, 'Sign in');
+  page.type('manual password');
+  assert.equal(page.button.lastChild.textContent, 'Sign in');
+  page.type('');
+  assert.equal(page.button.lastChild.textContent, 'Sign in');
+});
 
 test('manual typing never automatically submits', () => {
   const page = harness();
@@ -492,4 +510,75 @@ test('a late silent username autofill schedules submission after the password fr
   page.flush();
   assert.deepEqual(page.submissions, [page.button]);
   assert.equal(page.username.value, '0x7sky');
+});
+
+// static/0x1-avaia.js: the look at a typed password, over a form that lets
+// events bubble the way a browser does.
+const avaiaSource = readFileSync(join(__dirname, '../static/0x1-avaia.js'), 'utf8');
+
+function eyeHarness() {
+  const target = (parent) => {
+    const listeners = {};
+    const attributes = {};
+    return {
+      attributes,
+      setAttribute(name, value) { attributes[name] = value; },
+      addEventListener(name, fn) { (listeners[name] ||= []).push(fn); },
+      dispatch(name) {
+        const event = { stopped: false, defaultPrevented: false, stopPropagation() { this.stopped = true; } };
+        for (let at = this; at && !event.stopped; at = at.parent) at.fire(name, event);
+        return event;
+      },
+      fire(name, event) { for (const fn of listeners[name] || []) fn(event); },
+      parent,
+    };
+  };
+  const window = target();
+  const form = target();
+  const password = Object.assign(target(form), { type: 'password' });
+  const field = { querySelector: () => password };
+  const eye = Object.assign(target(form), { hidden: true, closest: () => field });
+  Object.assign(form, { dataset: { avaiaMood: 'neutral' }, querySelectorAll: () => [eye] });
+  vm.runInNewContext(avaiaSource, {
+    document: { querySelector: () => form },
+    window,
+    queueMicrotask: () => {},
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+  return { window, form, password, eye };
+}
+
+test('the eye appears with its script, shows the password and hides it again', () => {
+  const { password, eye } = eyeHarness();
+  assert.equal(eye.hidden, false);
+  assert.equal(password.type, 'password');
+  eye.dispatch('click');
+  assert.equal(password.type, 'text');
+  assert.equal(eye.attributes['aria-pressed'], 'true');
+  eye.dispatch('click');
+  assert.equal(password.type, 'password');
+  assert.equal(eye.attributes['aria-pressed'], 'false');
+});
+
+test('a shown password is hidden again before it is sent or left behind', () => {
+  for (const leave of [({ form }) => form.dispatch('submit'), ({ window }) => window.dispatch('pagehide')]) {
+    const page = eyeHarness();
+    page.eye.dispatch('click');
+    leave(page);
+    assert.equal(page.password.type, 'password');
+    assert.equal(page.eye.attributes['aria-pressed'], 'false');
+  }
+});
+
+test('looking at the password is not the gesture that may sign in', () => {
+  const { form, password, eye } = eyeHarness();
+  const heard = [];
+  for (const gesture of ['pointerdown', 'touchstart', 'keydown']) {
+    form.addEventListener(gesture, () => heard.push(gesture));
+    eye.dispatch(gesture);
+  }
+  assert.deepEqual(heard, []);
+  password.dispatch('pointerdown');
+  assert.deepEqual(heard, ['pointerdown']);
 });

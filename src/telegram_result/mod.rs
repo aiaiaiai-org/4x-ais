@@ -40,34 +40,22 @@ const APPROVAL_STAGES: [&str; 4] = [
     "Вхід виконано",
 ];
 
+/// The city of the AIS page and the Avaia, who stands in front of the glass.
 const SCENE: &str = concat!(
-    "<div class=\"world-scene\" aria-hidden=\"true\">",
-    "<div class=\"world-sun\"></div>",
-    "<div class=\"world-cloud world-cloud--a\"></div><div class=\"world-cloud world-cloud--b\"></div>",
-    "<svg class=\"world-skyline\" viewBox=\"0 0 1200 320\" preserveAspectRatio=\"xMidYMax slice\">",
-    "<path class=\"world-hills\" d=\"M0 250 C120 205 220 215 330 230 C450 190 560 200 640 225 C760 195 880 180 1000 215 C1080 205 1150 210 1200 220 V320 H0Z\"/>",
-    "<path class=\"world-city\" d=\"M90 232 V196 H104 V184 Q112 168 120 184 V196 H134 V232Z ",
-    "M150 232 V150 L158 140 V118 L162 104 L166 118 V140 L174 150 V232Z ",
-    "M190 232 V204 Q210 176 230 204 V232Z M240 232 V214 H262 V200 Q270 190 278 200 V232Z\"/>",
-    "<path class=\"world-bridge\" d=\"M560 258 Q690 196 820 258 M560 258 H960 M600 258 V242 M650 258 V222 M700 258 V212 M750 258 V214 M800 258 V246\"/>",
-    "<path class=\"world-city\" d=\"M1040 214 V150 L1046 148 L1050 96 L1056 90 L1060 98 L1062 148 L1068 150 V214Z ",
-    "M980 214 V196 H1010 V214Z M1090 214 V192 H1130 V214Z\"/>",
-    "</svg>",
-    "<div class=\"world-river\"></div>",
-    "<div class=\"world-blossom world-blossom--left\"></div><div class=\"world-blossom world-blossom--right\"></div>",
-    "<div class=\"world-avaia\"><span></span><span></span></div>",
-    "</div>",
+    "<div class=\"world-scene\" aria-hidden=\"true\"></div>",
+    "<div class=\"world-avaia\" aria-hidden=\"true\"><span></span><span></span></div>",
 );
 
 fn csp_hash(text: &str) -> String {
     format!("'sha256-{}'", STANDARD.encode(Sha256::digest(text)))
 }
 
-/// Only this page's own script and style may run; Telegram Web shows a Mini
-/// App in a frame of web.telegram.org, and no other site may frame it.
+/// Only this page's own script and style may run, and only this origin's
+/// pictures load; Telegram Web shows a Mini App in a frame of
+/// web.telegram.org, and no other site may frame it.
 static ASSET_POLICY: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "default-src 'none'; script-src {}; style-src {};",
+        "default-src 'none'; script-src {}; style-src {}; img-src 'self';",
         csp_hash(SCRIPT),
         csp_hash(STYLE)
     )
@@ -204,6 +192,28 @@ mod tests {
         assert!(body.contains(&format!("<script>{SCRIPT}</script>")));
         assert!(body.contains(&format!("<style>{STYLE}</style>")));
         assert_eq!(body.matches("<script").count(), 1);
+    }
+
+    /// The scene is the AIS page's own: the same files, on the same origin.
+    #[tokio::test]
+    async fn the_scene_uses_only_pictures_this_service_keeps() {
+        let (_, csp, _) = render().await;
+        assert!(csp.contains("img-src 'self';"), "{csp}");
+        let named: Vec<&str> = STYLE
+            .split("url('")
+            .skip(1)
+            .filter_map(|rest| rest.split('\'').next())
+            .collect();
+        assert!(!named.is_empty());
+        for url in named {
+            let name = url.strip_prefix("/static/world/").expect("a world picture");
+            assert!(
+                crate::page::WORLD_PICTURES
+                    .iter()
+                    .any(|(kept, _)| *kept == name),
+                "{name}"
+            );
+        }
     }
 
     #[test]

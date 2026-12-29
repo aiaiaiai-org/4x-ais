@@ -159,6 +159,7 @@ fn router_with(
         .route("/static/credential-autofill.js", get(credential_autofill))
         .route("/static/0x1-avaia.js", get(avaia_script))
         .route("/static/telegram.js", get(telegram_script))
+        .route("/static/world/{picture}", get(world_picture))
         .route("/.well-known/openid-configuration", get(discovery))
         .route("/.well-known/jwks.json", get(jwks))
         .route("/authorize", get(authorize).post(submit))
@@ -287,6 +288,28 @@ async fn stylesheet() -> Response {
     headers.insert(
         CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=300"),
+    );
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+/// A picture of the 0x1 world. Only the names the stylesheet asks for exist.
+async fn world_picture(Path(picture): Path<String>) -> Response {
+    let Some((_, bytes)) = page::WORLD_PICTURES
+        .iter()
+        .find(|(name, _)| *name == picture)
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut response = (*bytes).into_response();
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("image/webp"));
+    headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=86400"),
     );
     headers.insert(
         "x-content-type-options",
@@ -683,6 +706,7 @@ async fn authorize(
     }
     let signed = state.keys.seal(REQUEST_DOMAIN, &request);
     let issuer_host = state.config.issuer_host();
+    let telegram_sign_in = telegram_sign_in(&state, &request);
     let view = View {
         language,
         world: World::of(&client.client_id),
@@ -694,6 +718,7 @@ async fn authorize(
         message: None,
         locked_address: locked_address.is_some(),
         telegram: request.telegram_binding_hint.is_some(),
+        telegram_sign_in: telegram_sign_in.as_deref(),
     };
     let (prefix, slug) = hint.as_ref().map_or(('0', ""), |address| {
         (address.discriminator(), address.slug())
@@ -711,6 +736,38 @@ async fn authorize(
         &cookie(BROWSER_COOKIE, &browser, REQUEST_TTL),
     );
     response
+}
+
+/// Where this same request continues through Telegram: the address the product
+/// itself would send the person to. It carries only what the product already
+/// put into the request. A request held to one address stays with its
+/// password, because Telegram could answer for another one.
+fn telegram_sign_in(state: &AppState, request: &AuthorizationRequest) -> Option<String> {
+    if request.locked_pub_dress.is_some()
+        || request.provider_registration
+        || !provider::offers(state, request, provider::Provider::Telegram)
+    {
+        return None;
+    }
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query
+        .append_pair("response_type", "code")
+        .append_pair("client_id", &request.client_id)
+        .append_pair("redirect_uri", &request.redirect_uri)
+        .append_pair(
+            "scope",
+            if request.pub_dress_scope {
+                "openid pub_dress"
+            } else {
+                "openid"
+            },
+        )
+        .append_pair("state", &request.state)
+        .append_pair("nonce", &request.nonce)
+        .append_pair("code_challenge", &request.code_challenge)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("provider", "telegram");
+    Some(format!("/authorize?{}", query.finish()))
 }
 
 // ---------------------------------------------------------------------------
@@ -766,6 +823,7 @@ impl Ctx<'_> {
 
     fn render(&self, status: StatusCode, message: Option<Message>, step: Step<'_>) -> Response {
         let issuer_host = self.state.config.issuer_host();
+        let telegram_sign_in = telegram_sign_in(self.state, &self.request);
         let view = View {
             language: self.language,
             world: World::of(&self.client.client_id),
@@ -777,6 +835,7 @@ impl Ctx<'_> {
             message,
             locked_address: self.request.locked_pub_dress.is_some(),
             telegram: self.request.telegram_binding_hint.is_some(),
+            telegram_sign_in: telegram_sign_in.as_deref(),
         };
         page::render(&view, status, step)
     }
