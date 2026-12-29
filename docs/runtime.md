@@ -63,21 +63,28 @@ Do not assume a recovery copy exists without verifying it.
 
 ## 0x1 provider sign-in
 
-Configure the client ID and secret together for each enabled provider in AIS.
-Register the exact callback with the corresponding provider. Keep the
+Telegram needs only its public client ID. Discord needs the client ID and the
+secret together. Register the exact callback with the corresponding provider. Keep the
 existing client callback `https://nilx.one/api/v1/auth/aiaiaiai/callback`
 in the AIS client registry.
 
 | Provider | Variables | OAuth callback |
 | --- | --- | --- |
-| Telegram | `AIS_TELEGRAM_OAUTH_CLIENT_ID`, `AIS_TELEGRAM_OAUTH_CLIENT_SECRET` | `https://auth.aiaiaiai.org/0x1/provider/telegram/callback` |
+| Telegram | `AIS_TELEGRAM_OAUTH_CLIENT_ID` | `https://auth.aiaiaiai.org/0x1/provider/telegram/callback` |
 | Discord | `AIS_DISCORD_OAUTH_CLIENT_ID`, `AIS_DISCORD_OAUTH_CLIENT_SECRET` | `https://auth.aiaiaiai.org/0x1/provider/discord/callback` |
 
 Discovery advertises the enabled providers in `0x1_providers_supported`, and
 the 0x1 sign-in page shows its Telegram button only while Telegram is one of
 them.
-Telegram requires the RS256 ID token and the `openid profile` scopes. The
-profile `id` is the Telegram user id, as a JSON number or a canonical decimal
+Telegram has no code exchange. `provider=telegram` answers with a page without
+a password field, which loads Telegram's Login library from
+`oauth.telegram.org`. The library's window returns the ID token Telegram
+signed, and the page posts it to the callback above. AIS accepts it once, for
+the browser that started, only with an RS256 signature by Telegram's published
+keys, the issuer `https://oauth.telegram.org`, this client ID as audience, an
+unexpired `exp` and the `nonce` AIS put on that page. In @BotFather, add
+`https://auth.aiaiaiai.org` to the bot's allowed URLs and keep RS256.
+The profile `id` is the Telegram user id, as a JSON number or a canonical decimal
 string.
 Discord requires `identify`. AIS links the verified account ID when the
 person sets a password. Existing AIS links support provider sign-in directly.
@@ -140,8 +147,8 @@ Register the exact callback
   account's own chat. No product key or client credential is involved: the
   claim rides in the ID token the client already verifies.
 - **Telegram chat login page.** A request on `telegram_binding_redirect_uri`
-  renders the page with Telegram's Mini App SDK and `/static/telegram.js`. No
-  other page has script. When the page runs inside Telegram, the script copies
+  renders the page with Telegram's Mini App SDK and `/static/telegram.js`.
+  When the page runs inside Telegram, the script copies
   `Telegram.WebApp.initData` into a hidden `telegram_init_data` field (at most
   4 KiB). AIS holds no bot token and cannot verify it. It only returns the
   value as `telegram_init_data` in the token response, never inside the ID

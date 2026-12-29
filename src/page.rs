@@ -537,6 +537,7 @@ pub fn render(view: &View<'_>, status: StatusCode, step: Step<'_>) -> Response {
             telegram: view.telegram,
             credential_autofill,
             avaia: one,
+            telegram_login: false,
         },
     )
 }
@@ -651,6 +652,64 @@ pub fn error_page(
         &body,
         "",
         Scripts::default(),
+    )
+}
+
+/// What the Telegram sign-in page carries to its script.
+pub(crate) struct TelegramLogin<'a> {
+    pub client_id: &'a str,
+    pub redirect_uri: &'a str,
+    pub state: &'a str,
+    pub nonce: &'a str,
+    pub cancel_href: &'a str,
+    pub redirect_origin: &'a str,
+}
+
+/// The 0x1 Telegram sign-in step. It has no password field: the button opens
+/// Telegram's own window, and the script posts back what Telegram signed.
+pub(crate) fn telegram_login_page(language: Language, login: &TelegramLogin<'_>) -> Response {
+    let t = |en: &'static str, uk: &'static str, ru: &'static str| language.pick(en, uk, ru);
+    let heading = t("Sign in to 0x1", "Увійти в 0x1", "Вход в 0x1");
+    let body = format!(
+        "{kicker}<h1>{heading}</h1>\
+         <form id=\"telegram-login\" method=\"post\" action=\"{action}\" data-client-id=\"{client_id}\" \
+         data-nonce=\"{nonce}\">\
+         <input type=\"hidden\" name=\"state\" value=\"{state}\">\
+         <input type=\"hidden\" name=\"id_token\" value=\"\">\
+         <button type=\"button\" class=\"world-primary\" hidden>{ICON_TELEGRAM}{open}</button>\
+         <p class=\"identity-error\" role=\"alert\" data-telegram-failure hidden>{failed}</p>\
+         <noscript><p class=\"identity-error\">{no_script}</p></noscript>\
+         </form><a class=\"world-secondary\" href=\"{cancel}\">{cancel_label}</a>",
+        kicker = kicker(World::OneX, Some("0x1")),
+        action = escape(login.redirect_uri),
+        client_id = escape(login.client_id),
+        nonce = escape(login.nonce),
+        state = escape(login.state),
+        cancel = escape(login.cancel_href),
+        open = t("Open Telegram", "Відкрити Telegram", "Открыть Telegram"),
+        failed = t(
+            "Telegram did not confirm the sign-in. Allow the pop-up window and try again.",
+            "Telegram не підтвердив вхід. Дозвольте спливне вікно і спробуйте ще раз.",
+            "Telegram не подтвердил вход. Разрешите всплывающее окно и попробуйте ещё раз.",
+        ),
+        no_script = t(
+            "Signing in with Telegram needs JavaScript.",
+            "Для входу через Telegram потрібен JavaScript.",
+            "Для входа через Telegram нужен JavaScript.",
+        ),
+        cancel_label = t("Back", "Назад", "Назад"),
+    );
+    document(
+        language,
+        World::OneX,
+        StatusCode::OK,
+        heading,
+        &body,
+        login.redirect_origin,
+        Scripts {
+            telegram_login: true,
+            ..Scripts::default()
+        },
     )
 }
 
@@ -971,12 +1030,15 @@ pub(crate) struct Scripts {
     /// The same-origin password-manager AutoFill script of the sign-in step.
     credential_autofill: bool,
     avaia: bool,
+    /// Telegram's Login library and the script that posts its ID token, for
+    /// the Telegram sign-in page, which has no password field.
+    telegram_login: bool,
 }
 
 impl Scripts {
     fn tags(self) -> String {
         format!(
-            "{}{}{}",
+            "{}{}{}{}",
             if self.telegram { TELEGRAM_SCRIPTS } else { "" },
             if self.credential_autofill {
                 CREDENTIAL_SCRIPT_TAG
@@ -988,12 +1050,22 @@ impl Scripts {
             } else {
                 ""
             },
+            if self.telegram_login {
+                concat!(
+                    r#"<script src="https://oauth.telegram.org/js/telegram-login.js" defer></script>"#,
+                    r#"<script src="/static/telegram-login.js" defer></script>"#
+                )
+            } else {
+                ""
+            },
         )
     }
 
     fn policy(self) -> &'static str {
         if self.telegram {
             "script-src 'self' https://telegram.org; "
+        } else if self.telegram_login {
+            "script-src 'self' https://oauth.telegram.org; "
         } else if self.credential_autofill || self.avaia {
             "script-src 'self'; "
         } else {

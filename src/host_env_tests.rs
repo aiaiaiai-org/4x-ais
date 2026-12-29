@@ -211,10 +211,6 @@ fn a_deploy_never_mints_the_secrets_of_a_service_that_was_not_imported() {
 fn provider_credentials_survive_a_redeploy_and_half_a_pair_stops_it() {
     for (id, secret) in [
         (
-            "AIS_TELEGRAM_OAUTH_CLIENT_ID",
-            "AIS_TELEGRAM_OAUTH_CLIENT_SECRET",
-        ),
-        (
             "AIS_DISCORD_OAUTH_CLIENT_ID",
             "AIS_DISCORD_OAUTH_CLIENT_SECRET",
         ),

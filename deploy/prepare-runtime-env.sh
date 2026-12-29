@@ -110,8 +110,8 @@ done
 [ "$secret" != "$pepper" ] || fail "AIS_SECRET and AIS_PASSWORD_PEPPER must be different values"
 
 # Both halves of a provider's credentials, or neither.
-provider_names='AIS_TELEGRAM_OAUTH_CLIENT_ID AIS_TELEGRAM_OAUTH_CLIENT_SECRET
-AIS_DISCORD_OAUTH_CLIENT_ID AIS_DISCORD_OAUTH_CLIENT_SECRET
+# Telegram has a public client ID and no secret.
+provider_names='AIS_DISCORD_OAUTH_CLIENT_ID AIS_DISCORD_OAUTH_CLIENT_SECRET
 AIS_THREADS_APP_ID AIS_THREADS_APP_SECRET'
 # shellcheck disable=SC2086 # the names are split on purpose
 set -- $provider_names

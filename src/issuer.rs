@@ -159,12 +159,16 @@ fn router_with(
         .route("/static/credential-autofill.js", get(credential_autofill))
         .route("/static/0x1-avaia.js", get(avaia_script))
         .route("/static/telegram.js", get(telegram_script))
+        .route("/static/telegram-login.js", get(telegram_login_script))
         .route("/static/world/{picture}", get(world_picture))
         .route("/.well-known/openid-configuration", get(discovery))
         .route("/.well-known/jwks.json", get(jwks))
         .route("/authorize", get(authorize).post(submit))
         .route("/0x1", get(one_entry))
-        .route("/0x1/provider/{provider}/callback", get(provider::callback))
+        .route(
+            "/0x1/provider/{provider}/callback",
+            get(provider::callback).post(provider::telegram_token),
+        )
         .route("/password", get(password_form).post(change_password))
         .route("/accounts", get(accounts::show))
         .route("/accounts/session", post(accounts::open_session))
@@ -257,6 +261,10 @@ async fn telegram_script() -> Response {
 // or reads a user's password on the server.
 async fn credential_autofill() -> Response {
     local_script(page::CREDENTIAL_AUTOFILL_SCRIPT)
+}
+
+async fn telegram_login_script() -> Response {
+    local_script(include_str!("../static/telegram-login.js"))
 }
 
 async fn avaia_script() -> Response {
@@ -453,9 +461,15 @@ fn redirect(location: &str) -> Response {
 }
 
 fn redirect_error(redirect_uri: &str, error: &str, client_state: &str) -> Response {
-    let Ok(mut location) = Url::parse(redirect_uri) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
+    match error_url(redirect_uri, error, client_state) {
+        Some(location) => redirect(&location),
+        None => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+/// The client's redirect URI carrying an error back to it.
+fn error_url(redirect_uri: &str, error: &str, client_state: &str) -> Option<String> {
+    let mut location = Url::parse(redirect_uri).ok()?;
     {
         let mut query = location.query_pairs_mut();
         query.append_pair("error", error);
@@ -463,7 +477,7 @@ fn redirect_error(redirect_uri: &str, error: &str, client_state: &str) -> Respon
             query.append_pair("state", client_state);
         }
     }
-    redirect(location.as_str())
+    Some(location.into())
 }
 
 fn origin_of(uri: &str) -> String {
