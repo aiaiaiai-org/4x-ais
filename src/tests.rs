@@ -430,9 +430,7 @@ fn provider_test_config() -> Config {
     config.provider_clients = crate::issuer::provider::ProviderClients::from_lookup(&|key| {
         Some(match key {
             "AIS_TELEGRAM_OAUTH_CLIENT_ID" | "AIS_DISCORD_OAUTH_CLIENT_ID" => "42".to_owned(),
-            "AIS_TELEGRAM_OAUTH_CLIENT_SECRET" | "AIS_DISCORD_OAUTH_CLIENT_SECRET" => {
-                "test-provider-secret".to_owned()
-            }
+            "AIS_DISCORD_OAUTH_CLIENT_SECRET" => "test-provider-secret".to_owned(),
             _ => return None,
         })
     })
@@ -440,61 +438,146 @@ fn provider_test_config() -> Config {
     config
 }
 
-#[tokio::test]
-async fn upstream_callbacks_bind_the_selected_provider_and_browser_and_are_single_use() {
-    let config = provider_test_config();
-    let app = router(config, Store::connect("sqlite::memory:").await.unwrap());
+/// The value of an attribute on the page.
+fn attribute(page: &str, name: &str) -> String {
+    let from = page.split(&format!("{name}=\"")).nth(1).expect(name);
+    from.split('"').next().unwrap().to_owned()
+}
 
-    for (provider, host, wrong_provider) in [
-        ("telegram", "oauth.telegram.org", "discord"),
-        ("discord", "discord.com", "telegram"),
+/// Starts a provider sign-in: the reply, the upstream state and the cookie.
+async fn start_provider(app: &Router, provider: &str, nonce: &str) -> (Reply, String, String) {
+    let mut url = Url::parse(&format!("{ISSUER}/0x1")).unwrap();
+    url.query_pairs_mut()
+        .append_pair("response_type", "code")
+        .append_pair("redirect_uri", ONE_CALLBACK)
+        .append_pair("scope", "openid pub_dress")
+        .append_pair("state", "the-state")
+        .append_pair("nonce", nonce)
+        .append_pair("code_challenge", &code_challenge(VERIFIER))
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("provider", provider);
+    let started = send(app, get(&format!("/0x1?{}", url.query().unwrap()))).await;
+    let state = match provider {
+        "telegram" => hidden(&started.body, "state"),
+        _ => query(
+            &Url::parse(started.headers[header::LOCATION].to_str().unwrap()).unwrap(),
+            "state",
+        )
+        .unwrap(),
+    };
+    let cookie = set_cookie(&started.headers, "__Host-ais_authz").unwrap();
+    (started, state, cookie)
+}
+
+/// How the provider comes back: Discord by redirect, Telegram by the token its
+/// sign-in page posts.
+fn provider_return(
+    provider: &str,
+    state: &str,
+    proof: Option<&str>,
+    cookie: &str,
+) -> Request<Body> {
+    let path = format!("/0x1/provider/{provider}/callback");
+    let mut request = if provider == "telegram" {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("state", state)
+            .append_pair("id_token", proof.unwrap_or_default())
+            .finish();
+        Request::post(path)
+            .header(header::HOST, "auth.aiaiaiai.org")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    } else {
+        let outcome = proof.map_or("error=access_denied".to_owned(), |code| {
+            format!("code={code}")
+        });
+        get(&format!("{path}?state={state}&{outcome}"))
+    };
+    if !cookie.is_empty() {
+        request
+            .headers_mut()
+            .insert(header::COOKIE, cookie.parse().unwrap());
+    }
+    request
+}
+
+#[tokio::test]
+async fn provider_returns_bind_the_selected_provider_and_browser_and_are_single_use() {
+    let app = router(
+        provider_test_config(),
+        Store::connect("sqlite::memory:").await.unwrap(),
+    );
+
+    let (started, state, cookie) = start_provider(&app, "discord", "product-nonce").await;
+    assert_eq!(started.status, StatusCode::SEE_OTHER);
+    let upstream = Url::parse(started.headers[header::LOCATION].to_str().unwrap()).unwrap();
+    assert_eq!(upstream.host_str(), Some("discord.com"));
+    assert_eq!(
+        query(&upstream, "redirect_uri").unwrap(),
+        format!("{ISSUER}/0x1/provider/discord/callback"),
+    );
+    assert_ne!(state, "the-state");
+    assert_single_use(&app, "discord", &state, &cookie).await;
+
+    // Telegram has no redirect: its page carries the client ID and the nonce.
+    let (started, state, cookie) = start_provider(&app, "telegram", "product-nonce").await;
+    assert_eq!(started.status, StatusCode::OK);
+    assert_eq!(attribute(&started.body, "data-client-id"), "42");
+    assert!(!attribute(&started.body, "data-nonce").is_empty());
+    assert!(
+        started
+            .body
+            .contains("https://oauth.telegram.org/js/telegram-login.js")
+    );
+    assert!(!started.body.contains("type=\"password\""));
+    assert!(
+        started.headers["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("script-src 'self' https://oauth.telegram.org;")
+    );
+    let redirected = get(&format!(
+        "/0x1/provider/telegram/callback?state={state}&error=access_denied"
+    ));
+    assert_eq!(send(&app, redirected).await.status, StatusCode::NOT_FOUND);
+    assert_single_use(&app, "telegram", &state, &cookie).await;
+}
+
+async fn assert_single_use(app: &Router, provider: &str, state: &str, cookie: &str) {
+    let other = if provider == "telegram" {
+        "discord"
+    } else {
+        "telegram"
+    };
+    for (request, expected) in [
+        (
+            provider_return(provider, state, None, ""),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            provider_return(other, state, None, cookie),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            provider_return(provider, "forged", None, cookie),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            provider_return(provider, state, None, cookie),
+            StatusCode::SEE_OTHER,
+        ),
+        (
+            provider_return(provider, state, None, cookie),
+            StatusCode::BAD_REQUEST,
+        ),
     ] {
-        let mut url = Url::parse(&format!("{ISSUER}/0x1")).unwrap();
-        url.query_pairs_mut()
-            .append_pair("response_type", "code")
-            .append_pair("redirect_uri", ONE_CALLBACK)
-            .append_pair("scope", "openid pub_dress")
-            .append_pair("state", "product-state")
-            .append_pair("nonce", "product-nonce")
-            .append_pair("code_challenge", &code_challenge(VERIFIER))
-            .append_pair("code_challenge_method", "S256")
-            .append_pair("provider", provider);
-        let started = send(&app, get(&format!("/0x1?{}", url.query().unwrap()))).await;
-        assert_eq!(started.status, StatusCode::SEE_OTHER);
-        let upstream = Url::parse(started.headers[header::LOCATION].to_str().unwrap()).unwrap();
-        assert_eq!(upstream.host_str(), Some(host));
-        assert_eq!(
-            query(&upstream, "redirect_uri").unwrap(),
-            format!("{ISSUER}/0x1/provider/{provider}/callback"),
-        );
-        let upstream_state = query(&upstream, "state").unwrap();
-        assert_ne!(upstream_state, "product-state");
-        assert_eq!(
-            query(&upstream, "code_challenge_method").as_deref(),
-            (provider == "telegram").then_some("S256")
-        );
-        let authz = set_cookie(&started.headers, "__Host-ais_authz").unwrap();
-        let path =
-            format!("/0x1/provider/{provider}/callback?state={upstream_state}&error=access_denied");
-        let wrong = format!(
-            "/0x1/provider/{wrong_provider}/callback?state={upstream_state}&error=access_denied"
-        );
-        assert_eq!(send(&app, get(&path)).await.status, StatusCode::BAD_REQUEST);
-        for (callback, expected) in [
-            (&wrong, StatusCode::BAD_REQUEST),
-            (&path, StatusCode::SEE_OTHER),
-            (&path, StatusCode::BAD_REQUEST),
-        ] {
-            let mut req = get(callback);
-            req.headers_mut()
-                .insert(header::COOKIE, authz.parse().unwrap());
-            let reply = send(&app, req).await;
-            assert_eq!(reply.status, expected);
-            if expected == StatusCode::SEE_OTHER {
-                let back = Url::parse(reply.headers[header::LOCATION].to_str().unwrap()).unwrap();
-                assert_eq!(query(&back, "state").as_deref(), Some("product-state"));
-                assert_eq!(query(&back, "error").as_deref(), Some("access_denied"));
-            }
+        let reply = send(app, request).await;
+        assert_eq!(reply.status, expected);
+        if expected == StatusCode::SEE_OTHER {
+            let back = Url::parse(reply.headers[header::LOCATION].to_str().unwrap()).unwrap();
+            assert_eq!(query(&back, "state").as_deref(), Some("the-state"));
+            assert_eq!(query(&back, "error").as_deref(), Some("access_denied"));
         }
     }
 }
@@ -514,27 +597,13 @@ async fn verified_provider_registration_and_later_sign_in_share_the_same_0x1_sub
         let mut first_subject = None;
         for first_time in [true, false] {
             let nonce = format!("nonce-{provider}-{first_time}");
-            let mut url = Url::parse(&format!("{ISSUER}/0x1")).unwrap();
-            url.query_pairs_mut()
-                .append_pair("response_type", "code")
-                .append_pair("redirect_uri", ONE_CALLBACK)
-                .append_pair("scope", "openid pub_dress")
-                .append_pair("state", "the-state")
-                .append_pair("nonce", &nonce)
-                .append_pair("code_challenge", &code_challenge(VERIFIER))
-                .append_pair("code_challenge_method", "S256")
-                .append_pair("provider", provider);
-            let started = send(&app, get(&format!("/0x1?{}", url.query().unwrap()))).await;
-            let upstream = Url::parse(started.headers[header::LOCATION].to_str().unwrap()).unwrap();
-            let state = query(&upstream, "state").unwrap();
-            let path = format!(
-                "/0x1/provider/{provider}/callback?state={state}&code=verified-provider-code"
-            );
-            let mut req = get(&path);
-            let cookie = set_cookie(&started.headers, "__Host-ais_authz").unwrap();
-            req.headers_mut()
-                .insert(header::COOKIE, cookie.parse().unwrap());
-            let reply = send(&app, req).await;
+            let (_, state, cookie) = start_provider(&app, provider, &nonce).await;
+            let proof = match provider {
+                "telegram" => "verified-provider-token",
+                _ => "verified-provider-code",
+            };
+            let request = provider_return(provider, &state, Some(proof), &cookie);
+            let reply = send(&app, request).await;
             let mut flow = Flow {
                 client_id: "0x1",
                 callback: ONE_CALLBACK,
@@ -844,10 +913,8 @@ async fn telegram_is_offered_only_where_this_request_can_continue_through_it() {
         assert_eq!(query(&offered, key).as_deref(), Some(value), "{key}");
     }
     let upstream = send(&app, get(&href)).await;
-    assert_eq!(
-        location(&upstream.headers).host_str(),
-        Some("oauth.telegram.org")
-    );
+    assert_eq!(upstream.status, StatusCode::OK);
+    assert!(upstream.body.contains("id=\"telegram-login\""));
 
     // It stays next to the password and leaves the new account alone.
     let refused = flow

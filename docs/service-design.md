@@ -17,7 +17,7 @@ Facts as of 2026-11-09. This repository now holds the identity runtime (`src/`, 
 
 - Native sign-in and registration: `pub_dress` + password, Argon2id, sessions,
   remembered Bond hint, rate limits (`api.rs`).
-- Provider sign-in: Telegram (OIDC, PKCE), Discord, GitHub (identity only).
+- Provider sign-in: Telegram (OIDC ID token, no secret), Discord, GitHub (identity only).
   Provider bindings and refusals (`browser_web_auth.rs`, Core's
   `provider_link`).
 - The aiaiaiai issuer (`issuer.rs`, PR #593, merged): discovery, JWKS, a
@@ -104,7 +104,7 @@ skin over the same markup, fields and flow (`body.world-0x1` in
   badge, and `×` is there for screen readers only.
 - Gold is the way in, cyan the other one. **Telegram** is offered only when
   this very request could continue through it (`provider::offers`): the 0x1
-  client, a PKCE request, and Telegram configured as a provider
+  client, a PKCE request from the product, and Telegram configured as a provider
   ([runtime](runtime.md#0x1-provider-sign-in)). A page held to one address does
   not offer it, because Telegram may answer for another one. Where it cannot
   work there is no button.
