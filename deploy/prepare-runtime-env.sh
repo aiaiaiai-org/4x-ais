@@ -17,7 +17,7 @@
 # is generated into a file that exists or beside a surviving data volume. If one
 # of the three is missing, empty or malformed, the deploy stops as well.
 #
-# The sign-in provider credentials are optional and never generated. A pair
+# The provider credentials are optional and never generated. A pair
 # found in the runtime file is kept; half a pair stops the deploy.
 #
 # The registered clients are public configuration and live here, so adding a
@@ -109,10 +109,8 @@ for value in "$secret" "$pepper"; do
 done
 [ "$secret" != "$pepper" ] || fail "AIS_SECRET and AIS_PASSWORD_PEPPER must be different values"
 
-# Both halves of a provider's credentials, or neither. Telegram has only a
-# public client ID, so it is not a pair.
-provider_names='AIS_DISCORD_OAUTH_CLIENT_ID AIS_DISCORD_OAUTH_CLIENT_SECRET
-AIS_THREADS_APP_ID AIS_THREADS_APP_SECRET'
+# Both halves of a provider's credentials, or neither.
+provider_names='AIS_THREADS_APP_ID AIS_THREADS_APP_SECRET'
 # shellcheck disable=SC2086 # the names are split on purpose
 set -- $provider_names
 while [ "$#" -gt 0 ]; do
@@ -136,13 +134,14 @@ trap 'rm -f "$next_env"' EXIT HUP INT TERM
   # browser sign-in and the Telegram login. telegram_binding_redirect_uri lets that
   # Telegram login, and nothing else, ask whether the linked account is the
   # one it names, without a product key. events_uri is where 0x1 hears of a
-  # password change (docs/runtime.md, "Security events").
+  # password change (docs/runtime.md, "Security events"). telegram_sign_in_uri
+  # is 0x1's own Telegram sign-in, linked beside the password.
   # 0xda-market is the second public sign-in client: the browser callback of the
   # web host at market.nilx.one, the Telegram login of its bot at /bot?provider=telegram, and
   # its own entry page /market (once /0xda-market) that sends an address-bar
   # visit to the web host's start endpoint.
-  printf 'AIS_CLIENTS=%s\n' '[{"client_id":"0x1","name":"0x1","skin":"cell","redirect_uris":["https://nilx.one/api/v1/auth/aiaiaiai/callback","https://nilx.one/api/v1/telegram/login/callback"],"pub_dress":true,"telegram_binding_redirect_uri":"https://nilx.one/api/v1/telegram/login/callback","events_uri":"https://nilx.one/api/v1/ais/events","telegram_bot":"nilxone_bot"},{"client_id":"0xda-market","name":"0xda-market","skin":"cell","redirect_uris":["https://market.nilx.one/auth/aiaiaiai/callback","https://market.nilx.one/bot?provider=telegram"],"pub_dress":true,"telegram_binding_redirect_uri":"https://market.nilx.one/bot?provider=telegram","entry":{"path":"market","aliases":["0xda-market"],"start_uri":"https://market.nilx.one/auth/aiaiaiai/start?return=%2F"},"telegram_bot":"zeroxda_market_bot"},{"client_id":"prism-hubot","name":"prism-hubot","skin":"slug","redirect_uris":[],"product":{"keys":[{"kid":"k1","x":"7TXKXQhY8WDfOdzusxK-5hQyd6w4QtxBCzyAACzubzY"}],"tokens":{"prism-ai":["tts.synthesize"]},"relay":false}},{"client_id":"prism-ai","name":"prism-ai","skin":"slug","redirect_uris":[],"product":{"keys":[{"kid":"k1","x":"FERNGoEMLfHHyCWpBgPX9vVWxQ9EBoYxqvQmiIyZ6OA"}],"tokens":{},"relay":false}}]'
-  for name in AIS_TELEGRAM_OAUTH_CLIENT_ID $provider_names; do
+  printf 'AIS_CLIENTS=%s\n' '[{"client_id":"0x1","name":"0x1","skin":"cell","redirect_uris":["https://nilx.one/api/v1/auth/aiaiaiai/callback","https://nilx.one/api/v1/telegram/login/callback"],"pub_dress":true,"telegram_binding_redirect_uri":"https://nilx.one/api/v1/telegram/login/callback","events_uri":"https://nilx.one/api/v1/ais/events","telegram_bot":"nilxone_bot","telegram_sign_in_uri":"https://nilx.one/auth?provider=telegram"},{"client_id":"0xda-market","name":"0xda-market","skin":"cell","redirect_uris":["https://market.nilx.one/auth/aiaiaiai/callback","https://market.nilx.one/bot?provider=telegram"],"pub_dress":true,"telegram_binding_redirect_uri":"https://market.nilx.one/bot?provider=telegram","entry":{"path":"market","aliases":["0xda-market"],"start_uri":"https://market.nilx.one/auth/aiaiaiai/start?return=%2F"},"telegram_bot":"zeroxda_market_bot"},{"client_id":"prism-hubot","name":"prism-hubot","skin":"slug","redirect_uris":[],"product":{"keys":[{"kid":"k1","x":"7TXKXQhY8WDfOdzusxK-5hQyd6w4QtxBCzyAACzubzY"}],"tokens":{"prism-ai":["tts.synthesize"]},"relay":false}},{"client_id":"prism-ai","name":"prism-ai","skin":"slug","redirect_uris":[],"product":{"keys":[{"kid":"k1","x":"FERNGoEMLfHHyCWpBgPX9vVWxQ9EBoYxqvQmiIyZ6OA"}],"tokens":{},"relay":false}}]'
+  for name in $provider_names; do
     value="$(read_existing_value "$name")"
     [ -z "$value" ] || printf '%s=%s\n' "$name" "$value"
   done

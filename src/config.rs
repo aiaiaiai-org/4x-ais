@@ -75,6 +75,9 @@ struct ClientRecord {
     /// result page returns to that chat when Telegram does not close it.
     #[serde(default)]
     telegram_bot: Option<String>,
+    /// Where the client itself signs people in with Telegram.
+    #[serde(default)]
+    telegram_sign_in_uri: Option<String>,
     /// The client's own entry page on the issuer (docs/runtime.md).
     #[serde(default)]
     entry: Option<EntryRecord>,
@@ -145,6 +148,8 @@ pub struct Client {
     pub events_uri: Option<Url>,
     /// The client's Telegram bot username, when it has one.
     pub telegram_bot: Option<String>,
+    /// The client's own Telegram sign-in, offered beside the password.
+    pub telegram_sign_in_uri: Option<Url>,
     /// The client's own human-facing entry on the issuer, when it has one.
     pub entry: Option<Entry>,
     /// The client's part in publishing to connected profiles, if any.
@@ -184,7 +189,6 @@ pub struct Config {
     pub secret: Vec<u8>,
     pub password_pepper: Vec<u8>,
     pub clients: HashMap<String, Client>,
-    pub(crate) provider_clients: crate::issuer::provider::ProviderClients,
     pub(crate) threads_app: Option<crate::issuer::accounts::ThreadsApp>,
     pub database_url: String,
     pub bind: std::net::SocketAddr,
@@ -228,7 +232,6 @@ impl Config {
             secret,
             password_pepper,
             clients,
-            provider_clients: crate::issuer::provider::ProviderClients::from_lookup(&get)?,
             threads_app: crate::issuer::accounts::ThreadsApp::from_lookup(&get)?,
             database_url,
             bind,
@@ -379,15 +382,7 @@ impl TryFrom<ClientRecord> for Client {
             .events_uri
             .as_deref()
             .map(|uri| {
-                Url::parse(uri)
-                    .ok()
-                    .filter(|parsed| {
-                        parsed.scheme() == "https"
-                            && parsed.fragment().is_none()
-                            && parsed.username().is_empty()
-                            && parsed.password().is_none()
-                            && parsed.as_str() == uri
-                    })
+                normalized_https(uri)
                     .ok_or_else(|| format!("{id}: events_uri must be a normalized https URL"))
             })
             .transpose()?;
@@ -402,14 +397,31 @@ impl TryFrom<ClientRecord> for Client {
                 ));
             }
         }
+        let on_client_origin = |target: &Url| {
+            record.redirect_uris.iter().any(|uri| {
+                Url::parse(uri).is_ok_and(|redirect| redirect.origin() == target.origin())
+            })
+        };
+        let telegram_sign_in_uri = record
+            .telegram_sign_in_uri
+            .as_deref()
+            .map(|uri| {
+                normalized_https(uri)
+                    .filter(&on_client_origin)
+                    .ok_or_else(|| {
+                        format!(
+                            "{id}: telegram_sign_in_uri must be a normalized https URL \
+                             that shares an origin with a redirect URI"
+                        )
+                    })
+            })
+            .transpose()?;
         let entry = record
             .entry
             .map(|entry| parse_entry(id, entry))
             .transpose()?;
         if let Some(entry) = &entry
-            && !record.redirect_uris.iter().any(|uri| {
-                Url::parse(uri).is_ok_and(|redirect| redirect.origin() == entry.start_uri.origin())
-            })
+            && !on_client_origin(&entry.start_uri)
         {
             return Err(format!(
                 "{id}: entry start_uri must share an origin with a redirect URI"
@@ -426,10 +438,21 @@ impl TryFrom<ClientRecord> for Client {
             product,
             events_uri,
             telegram_bot: record.telegram_bot,
+            telegram_sign_in_uri,
             entry,
             publication: record.publication,
         })
     }
+}
+
+fn normalized_https(uri: &str) -> Option<Url> {
+    Url::parse(uri).ok().filter(|parsed| {
+        parsed.scheme() == "https"
+            && parsed.fragment().is_none()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.as_str() == uri
+    })
 }
 
 fn parse_entry(id: &str, record: EntryRecord) -> Result<Entry, String> {
@@ -447,15 +470,7 @@ fn parse_entry(id: &str, record: EntryRecord) -> Result<Entry, String> {
             ));
         }
     }
-    let start_uri = Url::parse(&record.start_uri)
-        .ok()
-        .filter(|parsed| {
-            parsed.scheme() == "https"
-                && parsed.fragment().is_none()
-                && parsed.username().is_empty()
-                && parsed.password().is_none()
-                && parsed.as_str() == record.start_uri
-        })
+    let start_uri = normalized_https(&record.start_uri)
         .ok_or_else(|| format!("{id}: entry start_uri must be a normalized https URL"))?;
     Ok(Entry {
         path: record.path,
@@ -656,6 +671,38 @@ mod tests {
               "product": { "keys": [{ "kid": "k1", "x": "7TXKXQhY8WDfOdzusxK-5hQyd6w4QtxBCzyAACzubzY" }] } }
         ]));
         assert!(matches!(nowhere, Err(ConfigError::Clients(_))));
+    }
+
+    #[test]
+    fn a_telegram_sign_in_stays_on_the_clients_own_origin() {
+        let with = |uri: &str| {
+            let clients = serde_json::json!([
+                { "client_id": "0x1", "name": "0x1", "skin": "cell",
+                  "redirect_uris": ["https://nilx.one/cb"], "telegram_sign_in_uri": uri }
+            ]);
+            Config::from_lookup(lookup(&[("AIS_CLIENTS", &clients.to_string())]))
+        };
+        let own = "https://nilx.one/auth?provider=telegram";
+        assert_eq!(
+            with(own).unwrap().clients["0x1"]
+                .telegram_sign_in_uri
+                .as_ref()
+                .map(Url::as_str),
+            Some(own)
+        );
+        for refused in [
+            "https://example.com/auth?provider=telegram",
+            "http://nilx.one/auth",
+            "https://nilx.one/auth#x",
+            "https://me@nilx.one/auth",
+            "javascript:alert(1)",
+            "",
+        ] {
+            assert!(
+                matches!(with(refused), Err(ConfigError::Clients(_))),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

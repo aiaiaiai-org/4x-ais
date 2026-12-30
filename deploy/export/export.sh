@@ -40,8 +40,6 @@ identities="$(sqlite3 "$copy" 'SELECT count(*) FROM identities;')"
 rm -f "$copy-wal" "$copy-shm"
 
 for name in AIS_SIGNING_KEY AIS_SECRET AIS_PASSWORD_PEPPER \
-  AIS_TELEGRAM_OAUTH_CLIENT_ID \
-  AIS_DISCORD_OAUTH_CLIENT_ID AIS_DISCORD_OAUTH_CLIENT_SECRET \
   AIS_THREADS_APP_ID AIS_THREADS_APP_SECRET; do
   value="$(printenv "$name" || true)"
   [ -n "$value" ] || continue

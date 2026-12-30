@@ -6,7 +6,6 @@
 //! token contract is the one `nilx-one/core`'s `aiaiaiai_sign_in` verifies.
 
 pub(crate) mod accounts;
-pub(crate) mod provider;
 
 use std::{
     collections::HashMap,
@@ -78,7 +77,6 @@ struct PendingCode {
     telegram_binding_hint: Option<String>,
     /// Telegram's initData from the page, passed through to the client.
     telegram_init_data: Option<String>,
-    auth_method: &'static str,
     auth_time: u64,
     expires_at: u64,
 }
@@ -94,28 +92,12 @@ pub(crate) struct AppState {
     // Codes live sixty seconds in this process; a restart only means the
     // person signs in again.
     codes: Arc<Mutex<HashMap<[u8; 32], PendingCode>>>,
-    providers: provider::ProviderFlows,
     accounts: accounts::Accounts,
     events: crate::security_events::EventSender,
 }
 
 pub fn router(config: Config, store: Store) -> Router {
-    router_with(
-        config,
-        store,
-        provider::ProviderFlows::new(),
-        accounts::Accounts::new(),
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn router_for_provider_test(config: Config, store: Store) -> Router {
-    router_with(
-        config,
-        store,
-        provider::ProviderFlows::for_test(),
-        accounts::Accounts::new(),
-    )
+    router_with(config, store, accounts::Accounts::new())
 }
 
 /// The service with Threads answering at `threads_api`.
@@ -124,17 +106,11 @@ pub(crate) fn router_for_accounts_test(config: Config, store: Store, threads_api
     router_with(
         config,
         store,
-        provider::ProviderFlows::new(),
         accounts::Accounts::with_threads_api(threads_api),
     )
 }
 
-fn router_with(
-    config: Config,
-    store: Store,
-    providers: provider::ProviderFlows,
-    accounts: accounts::Accounts,
-) -> Router {
+fn router_with(config: Config, store: Store, accounts: accounts::Accounts) -> Router {
     let passwords = PasswordEngine::new(&config.password_pepper);
     let dummy_hash = passwords
         .hash("ais constant-shape dummy password")
@@ -149,7 +125,6 @@ fn router_with(
         limiter: Limiter::default(),
         dummy_hash: Arc::from(dummy_hash),
         codes: Arc::default(),
-        providers,
         accounts,
     };
     Router::new()
@@ -159,16 +134,11 @@ fn router_with(
         .route("/static/credential-autofill.js", get(credential_autofill))
         .route("/static/0x1-avaia.js", get(avaia_script))
         .route("/static/telegram.js", get(telegram_script))
-        .route("/static/telegram-login.js", get(telegram_login_script))
         .route("/static/world/{picture}", get(world_picture))
         .route("/.well-known/openid-configuration", get(discovery))
         .route("/.well-known/jwks.json", get(jwks))
         .route("/authorize", get(authorize).post(submit))
         .route("/0x1", get(one_entry))
-        .route(
-            "/0x1/provider/{provider}/callback",
-            get(provider::callback).post(provider::telegram_token),
-        )
         .route("/password", get(password_form).post(change_password))
         .route("/accounts", get(accounts::show))
         .route("/accounts/session", post(accounts::open_session))
@@ -263,10 +233,6 @@ async fn credential_autofill() -> Response {
     local_script(page::CREDENTIAL_AUTOFILL_SCRIPT)
 }
 
-async fn telegram_login_script() -> Response {
-    local_script(include_str!("../static/telegram-login.js"))
-}
-
 async fn avaia_script() -> Response {
     local_script(include_str!("../static/0x1-avaia.js"))
 }
@@ -350,11 +316,6 @@ async fn discovery(State(state): State<AppState>) -> Response {
         "token_endpoint_auth_signing_alg_values_supported": ["EdDSA"],
         "code_challenge_methods_supported": ["S256"],
         "scopes_supported": ["openid", "pub_dress", "telegram_binding"],
-        "0x1_providers_supported": ([provider::Provider::Telegram, provider::Provider::Discord]
-            .into_iter()
-            .filter(|provider| state.config.provider_clients.enabled(*provider))
-            .map(provider::Provider::path)
-            .collect::<Vec<_>>()),
         "claims_supported": ["iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "amr", "pub_dress", "telegram_binding"],
     }))
 }
@@ -383,7 +344,6 @@ struct AuthorizeQuery {
     code_challenge: Option<String>,
     code_challenge_method: Option<String>,
     resume: Option<String>,
-    provider: Option<provider::Provider>,
     telegram_binding_hint: Option<String>,
 }
 
@@ -404,8 +364,6 @@ struct AuthorizationRequest {
     telegram_binding_hint: Option<String>,
     browser: String,
     expires_at: u64,
-    #[serde(default)]
-    provider_registration: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -461,15 +419,9 @@ fn redirect(location: &str) -> Response {
 }
 
 fn redirect_error(redirect_uri: &str, error: &str, client_state: &str) -> Response {
-    match error_url(redirect_uri, error, client_state) {
-        Some(location) => redirect(&location),
-        None => StatusCode::BAD_REQUEST.into_response(),
-    }
-}
-
-/// The client's redirect URI carrying an error back to it.
-fn error_url(redirect_uri: &str, error: &str, client_state: &str) -> Option<String> {
-    let mut location = Url::parse(redirect_uri).ok()?;
+    let Ok(mut location) = Url::parse(redirect_uri) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     {
         let mut query = location.query_pairs_mut();
         query.append_pair("error", error);
@@ -477,7 +429,7 @@ fn error_url(redirect_uri: &str, error: &str, client_state: &str) -> Option<Stri
             query.append_pair("state", client_state);
         }
     }
-    Some(location.into())
+    redirect(location.as_str())
 }
 
 fn origin_of(uri: &str) -> String {
@@ -522,7 +474,6 @@ fn is_address_bar_visit(query: &AuthorizeQuery) -> bool {
         && query.code_challenge.is_none()
         && query.code_challenge_method.is_none()
         && query.resume.is_none()
-        && query.provider.is_none()
 }
 
 /// A product's own entry, `/<path>` as its registry record names it. The
@@ -710,17 +661,10 @@ async fn authorize(
         telegram_binding_hint,
         browser: browser.clone(),
         expires_at: now + REQUEST_TTL,
-        provider_registration: false,
     };
-    if let Some(provider) = query.provider {
-        if query.resume.is_some() {
-            return redirect_error(&request.redirect_uri, "invalid_request", &request.state);
-        }
-        return provider::start(&state, request, provider, &headers, now);
-    }
     let signed = state.keys.seal(REQUEST_DOMAIN, &request);
     let issuer_host = state.config.issuer_host();
-    let telegram_sign_in = telegram_sign_in(&state, &request);
+    let telegram_sign_in = telegram_sign_in(&client, &request);
     let view = View {
         language,
         world: World::of(&client.client_id),
@@ -732,7 +676,7 @@ async fn authorize(
         message: None,
         locked_address: locked_address.is_some(),
         telegram: request.telegram_binding_hint.is_some(),
-        telegram_sign_in: telegram_sign_in.as_deref(),
+        telegram_sign_in,
     };
     let (prefix, slug) = hint.as_ref().map_or(('0', ""), |address| {
         (address.discriminator(), address.slug())
@@ -752,36 +696,15 @@ async fn authorize(
     response
 }
 
-/// Where this same request continues through Telegram: the address the product
-/// itself would send the person to. It carries only what the product already
-/// put into the request. A request held to one address stays with its
-/// password, because Telegram could answer for another one.
-fn telegram_sign_in(state: &AppState, request: &AuthorizationRequest) -> Option<String> {
-    if request.locked_pub_dress.is_some()
-        || request.provider_registration
-        || !provider::offers(state, request, provider::Provider::Telegram)
-    {
+/// The product's own Telegram sign-in, from its registry record. It opens the
+/// product's session itself and does not come back to this request. A request
+/// held to one address, or to one Telegram account, stays with its password:
+/// Telegram could answer for another one.
+fn telegram_sign_in<'a>(client: &'a Client, request: &AuthorizationRequest) -> Option<&'a str> {
+    if request.locked_pub_dress.is_some() || request.telegram_binding_hint.is_some() {
         return None;
     }
-    let mut query = url::form_urlencoded::Serializer::new(String::new());
-    query
-        .append_pair("response_type", "code")
-        .append_pair("client_id", &request.client_id)
-        .append_pair("redirect_uri", &request.redirect_uri)
-        .append_pair(
-            "scope",
-            if request.pub_dress_scope {
-                "openid pub_dress"
-            } else {
-                "openid"
-            },
-        )
-        .append_pair("state", &request.state)
-        .append_pair("nonce", &request.nonce)
-        .append_pair("code_challenge", &request.code_challenge)
-        .append_pair("code_challenge_method", "S256")
-        .append_pair("provider", "telegram");
-    Some(format!("/authorize?{}", query.finish()))
+    client.telegram_sign_in_uri.as_ref().map(Url::as_str)
 }
 
 // ---------------------------------------------------------------------------
@@ -837,7 +760,7 @@ impl Ctx<'_> {
 
     fn render(&self, status: StatusCode, message: Option<Message>, step: Step<'_>) -> Response {
         let issuer_host = self.state.config.issuer_host();
-        let telegram_sign_in = telegram_sign_in(self.state, &self.request);
+        let telegram_sign_in = telegram_sign_in(&self.client, &self.request);
         let view = View {
             language: self.language,
             world: World::of(&self.client.client_id),
@@ -849,7 +772,7 @@ impl Ctx<'_> {
             message,
             locked_address: self.request.locked_pub_dress.is_some(),
             telegram: self.request.telegram_binding_hint.is_some(),
-            telegram_sign_in: telegram_sign_in.as_deref(),
+            telegram_sign_in,
         };
         page::render(&view, status, step)
     }
@@ -998,9 +921,6 @@ async fn submit(
             return ctx.error(StatusCode::BAD_REQUEST, Message::InvalidCredentials);
         }
         return sign_in(&ctx, &form).await;
-    }
-    if ctx.request.provider_registration && form.step != "register" {
-        return ctx.error(StatusCode::BAD_REQUEST, Message::Expired);
     }
     match form.step.as_str() {
         "identify" => identify(&ctx, &form).await,
@@ -1227,9 +1147,6 @@ async fn register(ctx: &Ctx<'_>, form: &SubmitForm) -> Response {
     let Ok(Some(hash)) = tokio::task::spawn_blocking(move || engine.hash(&normalized)).await else {
         return ctx.error(StatusCode::SERVICE_UNAVAILABLE, Message::Unavailable);
     };
-    if ctx.request.provider_registration {
-        return provider::register(ctx, &assigned, &hash).await;
-    }
     let prefix_assigned = ctx.client.skin == Skin::Slug;
     match ctx
         .state
@@ -1285,14 +1202,6 @@ fn code_key(code: &str) -> [u8; 32] {
 
 /// The person is authenticated: hand the client a single-use code.
 async fn complete(ctx: &Ctx<'_>, identity: &Identity) -> Response {
-    complete_with_method(ctx, identity, "pwd").await
-}
-
-async fn complete_with_method(
-    ctx: &Ctx<'_>,
-    identity: &Identity,
-    auth_method: &'static str,
-) -> Response {
     let request = &ctx.request;
     let subject = ctx
         .state
@@ -1356,7 +1265,6 @@ async fn complete_with_method(
                 telegram_binding,
                 telegram_binding_hint: request.telegram_binding_hint.clone(),
                 telegram_init_data: ctx.telegram_init_data.clone(),
-                auth_method,
                 auth_time: ctx.now,
                 expires_at: ctx.now + CODE_TTL,
             },
@@ -1465,7 +1373,7 @@ async fn token(
         "iat": now,
         "auth_time": pending.auth_time,
         "nonce": pending.nonce,
-        "amr": [pending.auth_method],
+        "amr": ["pwd"],
     });
     if let Some(pub_dress) = pending.pub_dress {
         claims["pub_dress"] = serde_json::Value::String(pub_dress);

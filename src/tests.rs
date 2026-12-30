@@ -78,6 +78,7 @@ fn test_config() -> Config {
         { "client_id": "0x1", "name": "0x1", "skin": "cell", "redirect_uris": [ONE_CALLBACK, TELEGRAM_CALLBACK],
           "pub_dress": true, "telegram_binding_redirect_uri": TELEGRAM_CALLBACK,
           "events_uri": EVENTS_URI,
+          "telegram_sign_in_uri": "https://nilx.one/auth?provider=telegram",
           "product": { "keys": [{ "kid": "o1", "x": public_key(ONE_KEY) }],
                        "tokens": { "prism-hub": ["telegram.link.put", "bond.profile.read", "bond.profile.write"], "ais": ["telegram.identity.resolve"] } } },
         { "client_id": "prism", "name": "Prism", "skin": "slug", "redirect_uris": [PRISM_CALLBACK],
@@ -425,240 +426,6 @@ async fn resume_locks_only_the_address_remembered_by_ais() {
     assert_eq!(verified.pub_dress.as_deref(), Some(address));
 }
 
-fn provider_test_config() -> Config {
-    let mut config = test_config();
-    config.provider_clients = crate::issuer::provider::ProviderClients::from_lookup(&|key| {
-        Some(match key {
-            "AIS_TELEGRAM_OAUTH_CLIENT_ID" | "AIS_DISCORD_OAUTH_CLIENT_ID" => "42".to_owned(),
-            "AIS_DISCORD_OAUTH_CLIENT_SECRET" => "test-provider-secret".to_owned(),
-            _ => return None,
-        })
-    })
-    .unwrap();
-    config
-}
-
-/// The value of an attribute on the page.
-fn attribute(page: &str, name: &str) -> String {
-    let from = page.split(&format!("{name}=\"")).nth(1).expect(name);
-    from.split('"').next().unwrap().to_owned()
-}
-
-/// Starts a provider sign-in: the reply, the upstream state and the cookie.
-async fn start_provider(app: &Router, provider: &str, nonce: &str) -> (Reply, String, String) {
-    let mut url = Url::parse(&format!("{ISSUER}/0x1")).unwrap();
-    url.query_pairs_mut()
-        .append_pair("response_type", "code")
-        .append_pair("redirect_uri", ONE_CALLBACK)
-        .append_pair("scope", "openid pub_dress")
-        .append_pair("state", "the-state")
-        .append_pair("nonce", nonce)
-        .append_pair("code_challenge", &code_challenge(VERIFIER))
-        .append_pair("code_challenge_method", "S256")
-        .append_pair("provider", provider);
-    let started = send(app, get(&format!("/0x1?{}", url.query().unwrap()))).await;
-    let state = match provider {
-        "telegram" => hidden(&started.body, "state"),
-        _ => query(
-            &Url::parse(started.headers[header::LOCATION].to_str().unwrap()).unwrap(),
-            "state",
-        )
-        .unwrap(),
-    };
-    let cookie = set_cookie(&started.headers, "__Host-ais_authz").unwrap();
-    (started, state, cookie)
-}
-
-/// How the provider comes back: Discord by redirect, Telegram by the token its
-/// sign-in page posts.
-fn provider_return(
-    provider: &str,
-    state: &str,
-    proof: Option<&str>,
-    cookie: &str,
-) -> Request<Body> {
-    let path = format!("/0x1/provider/{provider}/callback");
-    let mut request = if provider == "telegram" {
-        let body = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("state", state)
-            .append_pair("id_token", proof.unwrap_or_default())
-            .finish();
-        Request::post(path)
-            .header(header::HOST, "auth.aiaiaiai.org")
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from(body))
-            .unwrap()
-    } else {
-        let outcome = proof.map_or("error=access_denied".to_owned(), |code| {
-            format!("code={code}")
-        });
-        get(&format!("{path}?state={state}&{outcome}"))
-    };
-    if !cookie.is_empty() {
-        request
-            .headers_mut()
-            .insert(header::COOKIE, cookie.parse().unwrap());
-    }
-    request
-}
-
-#[tokio::test]
-async fn provider_returns_bind_the_selected_provider_and_browser_and_are_single_use() {
-    let app = router(
-        provider_test_config(),
-        Store::connect("sqlite::memory:").await.unwrap(),
-    );
-
-    let (started, state, cookie) = start_provider(&app, "discord", "product-nonce").await;
-    assert_eq!(started.status, StatusCode::SEE_OTHER);
-    let upstream = Url::parse(started.headers[header::LOCATION].to_str().unwrap()).unwrap();
-    assert_eq!(upstream.host_str(), Some("discord.com"));
-    assert_eq!(
-        query(&upstream, "redirect_uri").unwrap(),
-        format!("{ISSUER}/0x1/provider/discord/callback"),
-    );
-    assert_ne!(state, "the-state");
-    assert_single_use(&app, "discord", &state, &cookie).await;
-
-    // Telegram has no redirect: its page carries the client ID and the nonce.
-    let (started, state, cookie) = start_provider(&app, "telegram", "product-nonce").await;
-    assert_eq!(started.status, StatusCode::OK);
-    assert_eq!(attribute(&started.body, "data-client-id"), "42");
-    assert!(!attribute(&started.body, "data-nonce").is_empty());
-    assert!(
-        started
-            .body
-            .contains("https://oauth.telegram.org/js/telegram-login.js")
-    );
-    assert!(!started.body.contains("type=\"password\""));
-    assert!(
-        started.headers["content-security-policy"]
-            .to_str()
-            .unwrap()
-            .contains("script-src 'self' https://oauth.telegram.org;")
-    );
-    let redirected = get(&format!(
-        "/0x1/provider/telegram/callback?state={state}&error=access_denied"
-    ));
-    assert_eq!(send(&app, redirected).await.status, StatusCode::NOT_FOUND);
-    assert_single_use(&app, "telegram", &state, &cookie).await;
-}
-
-async fn assert_single_use(app: &Router, provider: &str, state: &str, cookie: &str) {
-    let other = if provider == "telegram" {
-        "discord"
-    } else {
-        "telegram"
-    };
-    for (request, expected) in [
-        (
-            provider_return(provider, state, None, ""),
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            provider_return(other, state, None, cookie),
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            provider_return(provider, "forged", None, cookie),
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            provider_return(provider, state, None, cookie),
-            StatusCode::SEE_OTHER,
-        ),
-        (
-            provider_return(provider, state, None, cookie),
-            StatusCode::BAD_REQUEST,
-        ),
-    ] {
-        let reply = send(app, request).await;
-        assert_eq!(reply.status, expected);
-        if expected == StatusCode::SEE_OTHER {
-            let back = Url::parse(reply.headers[header::LOCATION].to_str().unwrap()).unwrap();
-            assert_eq!(query(&back, "state").as_deref(), Some("the-state"));
-            assert_eq!(query(&back, "error").as_deref(), Some("access_denied"));
-        }
-    }
-}
-
-#[tokio::test]
-async fn verified_provider_registration_and_later_sign_in_share_the_same_0x1_subject() {
-    let store = Store::connect("sqlite::memory:").await.unwrap();
-    let app = crate::issuer::router_for_provider_test(provider_test_config(), store.clone());
-
-    for (provider, account) in [
-        ("telegram", crate::store::ProviderAccount::Telegram(73)),
-        (
-            "discord",
-            crate::store::ProviderAccount::Discord("73".to_owned()),
-        ),
-    ] {
-        let mut first_subject = None;
-        for first_time in [true, false] {
-            let nonce = format!("nonce-{provider}-{first_time}");
-            let (_, state, cookie) = start_provider(&app, provider, &nonce).await;
-            let proof = match provider {
-                "telegram" => "verified-provider-token",
-                _ => "verified-provider-code",
-            };
-            let request = provider_return(provider, &state, Some(proof), &cookie);
-            let reply = send(&app, request).await;
-            let mut flow = Flow {
-                client_id: "0x1",
-                callback: ONE_CALLBACK,
-                nonce,
-                request: String::new(),
-                cookie,
-                page: String::new(),
-            };
-            let reply = if first_time {
-                assert_eq!(reply.status, StatusCode::OK);
-                assert!(reply.body.contains("autocomplete=\"new-password\""));
-                assert_eq!(hidden(&reply.body, "step"), "register");
-                assert!(
-                    store
-                        .identity_for_provider(&account)
-                        .await
-                        .unwrap()
-                        .is_none()
-                );
-                flow.request = hidden(&reply.body, "request");
-                flow.post(
-                    &app,
-                    &[
-                        ("step", "register"),
-                        ("assignment", &hidden(&reply.body, "assignment")),
-                        ("password", PASSWORD),
-                        ("password_confirm", PASSWORD),
-                    ],
-                )
-                .await
-            } else {
-                reply
-            };
-            let verified = flow
-                .verified(&app, &reply)
-                .await
-                .expect("Core accepts the provider sign-in");
-            let identity = store
-                .identity_for_provider(&account)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                verified.pub_dress.as_deref(),
-                Some(identity.pub_dress.as_str())
-            );
-            if let Some(subject) = &first_subject {
-                assert_eq!(subject, &verified.subject);
-            } else {
-                first_subject = Some(verified.subject);
-            }
-        }
-    }
-}
-
 #[tokio::test]
 async fn product_scoped_0x1_entry_keeps_oidc_verification_and_subject_isolation() {
     let app = app().await;
@@ -880,41 +647,14 @@ async fn the_0x1_world_shows_a_city_from_its_own_pictures() {
     }
 }
 
-/// The page offers Telegram exactly where `provider=telegram` would be taken,
-/// and the offer is the product's own request: nothing added, nothing lost.
+/// The page links to the product's own Telegram sign-in, and only where the
+/// registry names one.
 #[tokio::test]
-async fn telegram_is_offered_only_where_this_request_can_continue_through_it() {
-    const WAY: &str = "class=\"world-secondary\" href=\"";
-    let app = crate::issuer::router_for_provider_test(
-        provider_test_config(),
-        Store::connect("sqlite::memory:").await.expect("store"),
-    );
+async fn telegram_is_the_products_own_sign_in_from_its_registry_record() {
+    const WAY: &str = "class=\"world-secondary\" href=\"https://nilx.one/auth?provider=telegram\"";
+    let app = app().await;
     let flow = open(&app, "0x1", ONE_CALLBACK, None).await;
-    let href = flow
-        .page
-        .split(WAY)
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .expect("a way in through Telegram")
-        .replace("&amp;", "&");
-    let offered = Url::parse(ISSUER).unwrap().join(&href).unwrap();
-    assert_eq!(offered.path(), "/authorize");
-    for (key, value) in [
-        ("response_type", "code"),
-        ("client_id", "0x1"),
-        ("redirect_uri", ONE_CALLBACK),
-        ("scope", "openid pub_dress"),
-        ("state", "the-state"),
-        ("nonce", flow.nonce.as_str()),
-        ("code_challenge", code_challenge(VERIFIER).as_str()),
-        ("code_challenge_method", "S256"),
-        ("provider", "telegram"),
-    ] {
-        assert_eq!(query(&offered, key).as_deref(), Some(value), "{key}");
-    }
-    let upstream = send(&app, get(&href)).await;
-    assert_eq!(upstream.status, StatusCode::OK);
-    assert!(upstream.body.contains("id=\"telegram-login\""));
+    assert!(flow.page.contains(WAY), "{}", flow.page);
 
     // It stays next to the password and leaves the new account alone.
     let refused = flow
@@ -946,14 +686,11 @@ async fn telegram_is_offered_only_where_this_request_can_continue_through_it() {
     assert_eq!(hidden(&held.page, "step"), "sign_in");
     assert!(!held.page.contains(WAY));
 
-    // Other products, the predecessor client and an AIS without the provider
-    // would be refused, so they are not offered it.
+    // A client without the field has no button.
     for (client_id, callback) in [("prism", PRISM_CALLBACK), ("nilx-one", ONE_CALLBACK)] {
         let other = open(&app, client_id, callback, None).await;
-        assert!(!other.page.contains(WAY), "{client_id}");
+        assert!(!other.page.contains("world-secondary"), "{client_id}");
     }
-    let without = open(&self::app().await, "0x1", ONE_CALLBACK, None).await;
-    assert!(!without.page.contains(WAY));
 }
 
 /// What needs a script is hidden until that script is there.

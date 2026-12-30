@@ -208,52 +208,26 @@ fn a_deploy_never_mints_the_secrets_of_a_service_that_was_not_imported() {
 }
 
 #[test]
-fn the_telegram_client_id_survives_a_redeploy_and_its_old_secret_does_not() {
+fn provider_credentials_survive_a_redeploy_and_half_a_pair_stops_it() {
+    let (id, secret) = ("AIS_THREADS_APP_ID", "AIS_THREADS_APP_SECRET");
     let directory = tempfile::tempdir().unwrap();
     assert!(run(directory.path(), Volume::Absent).status.success());
     let mut values = read(directory.path());
-    values.insert(
-        "AIS_TELEGRAM_OAUTH_CLIENT_ID".to_owned(),
-        "1234567890".to_owned(),
-    );
-    let kept = values.clone();
-    values.insert(
-        "AIS_TELEGRAM_OAUTH_CLIENT_SECRET".to_owned(),
-        "no-longer-read".to_owned(),
-    );
+    values.insert(id.to_owned(), "1234567890".to_owned());
+    values.insert(secret.to_owned(), "a=provider+secret/value".to_owned());
     write(directory.path(), &values);
     assert!(deploy(directory.path(), Volume::Exists).status.success());
-    assert_eq!(read(directory.path()), kept);
-}
+    assert_eq!(read(directory.path()), values);
 
-#[test]
-fn provider_credentials_survive_a_redeploy_and_half_a_pair_stops_it() {
-    for (id, secret) in [
-        (
-            "AIS_DISCORD_OAUTH_CLIENT_ID",
-            "AIS_DISCORD_OAUTH_CLIENT_SECRET",
-        ),
-        ("AIS_THREADS_APP_ID", "AIS_THREADS_APP_SECRET"),
-    ] {
-        let directory = tempfile::tempdir().unwrap();
-        assert!(run(directory.path(), Volume::Absent).status.success());
-        let mut values = read(directory.path());
-        values.insert(id.to_owned(), "1234567890".to_owned());
-        values.insert(secret.to_owned(), "a=provider+secret/value".to_owned());
-        write(directory.path(), &values);
-        assert!(deploy(directory.path(), Volume::Exists).status.success());
-        assert_eq!(read(directory.path()), values);
-
-        for missing in [id, secret] {
-            let mut half = values.clone();
-            half.remove(missing);
-            let broken = write(directory.path(), &half);
-            assert!(!deploy(directory.path(), Volume::Exists).status.success());
-            assert_eq!(
-                std::fs::read_to_string(runtime_env(directory.path())).unwrap(),
-                broken
-            );
-        }
+    for missing in [id, secret] {
+        let mut half = values.clone();
+        half.remove(missing);
+        let broken = write(directory.path(), &half);
+        assert!(!deploy(directory.path(), Volume::Exists).status.success());
+        assert_eq!(
+            std::fs::read_to_string(runtime_env(directory.path())).unwrap(),
+            broken
+        );
     }
 }
 
