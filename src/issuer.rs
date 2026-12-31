@@ -664,7 +664,6 @@ async fn authorize(
     };
     let signed = state.keys.seal(REQUEST_DOMAIN, &request);
     let issuer_host = state.config.issuer_host();
-    let telegram_sign_in = telegram_sign_in(&client, &request);
     let view = View {
         language,
         world: World::of(&client.client_id),
@@ -676,7 +675,6 @@ async fn authorize(
         message: None,
         locked_address: locked_address.is_some(),
         telegram: request.telegram_binding_hint.is_some(),
-        telegram_sign_in,
     };
     let (prefix, slug) = hint.as_ref().map_or(('0', ""), |address| {
         (address.discriminator(), address.slug())
@@ -694,17 +692,6 @@ async fn authorize(
         &cookie(BROWSER_COOKIE, &browser, REQUEST_TTL),
     );
     response
-}
-
-/// The product's own Telegram sign-in, from its registry record. It opens the
-/// product's session itself and does not come back to this request. A request
-/// held to one address, or to one Telegram account, stays with its password:
-/// Telegram could answer for another one.
-fn telegram_sign_in<'a>(client: &'a Client, request: &AuthorizationRequest) -> Option<&'a str> {
-    if request.locked_pub_dress.is_some() || request.telegram_binding_hint.is_some() {
-        return None;
-    }
-    client.telegram_sign_in_uri.as_ref().map(Url::as_str)
 }
 
 // ---------------------------------------------------------------------------
@@ -760,7 +747,6 @@ impl Ctx<'_> {
 
     fn render(&self, status: StatusCode, message: Option<Message>, step: Step<'_>) -> Response {
         let issuer_host = self.state.config.issuer_host();
-        let telegram_sign_in = telegram_sign_in(&self.client, &self.request);
         let view = View {
             language: self.language,
             world: World::of(&self.client.client_id),
@@ -772,7 +758,6 @@ impl Ctx<'_> {
             message,
             locked_address: self.request.locked_pub_dress.is_some(),
             telegram: self.request.telegram_binding_hint.is_some(),
-            telegram_sign_in,
         };
         page::render(&view, status, step)
     }

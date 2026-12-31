@@ -161,12 +161,6 @@ Register the exact callback
   Telegram bot. Its sign-in result page in the bot's Mini App first asks
   Telegram to close; when the client does not, it opens that chat
   (`t.me/<bot>`), which returns the person to it.
-- **`telegram_sign_in_uri`** (optional, a normalized https URL sharing an origin
-  with a redirect URI) is the client's own Telegram sign-in. The sign-in page
-  links to it beside the password. The product signs the person in there and
-  does not come back to the AIS request; AIS holds no Telegram or Discord
-  client of its own. A request held to one address or one Telegram account
-  does not offer it.
 - **`events_uri`** (optional, a normalized https URL) is where AIS delivers
   security events about the client's people. A client without one is not
   told. See "Security events" below.
@@ -234,7 +228,7 @@ least once; the client acts once per `jti`. The 0x1 client is
 ## What the service does not do yet
 
 - the one-time prefix change on first entry into a `cell` product;
-- provider sign-in: products keep their own (`telegram_sign_in_uri`);
+- provider sign-in: AIS holds no Telegram or Discord client, and the products keep theirs;
 - an issuer session across products: every product sign-in asks for the
   password, which a password manager fills;
 - the change-event outbox for renames, prefix changes and deletion (password

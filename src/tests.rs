@@ -78,7 +78,6 @@ fn test_config() -> Config {
         { "client_id": "0x1", "name": "0x1", "skin": "cell", "redirect_uris": [ONE_CALLBACK, TELEGRAM_CALLBACK],
           "pub_dress": true, "telegram_binding_redirect_uri": TELEGRAM_CALLBACK,
           "events_uri": EVENTS_URI,
-          "telegram_sign_in_uri": "https://nilx.one/auth?provider=telegram",
           "product": { "keys": [{ "kid": "o1", "x": public_key(ONE_KEY) }],
                        "tokens": { "prism-hub": ["telegram.link.put", "bond.profile.read", "bond.profile.write"], "ais": ["telegram.identity.resolve"] } } },
         { "client_id": "prism", "name": "Prism", "skin": "slug", "redirect_uris": [PRISM_CALLBACK],
@@ -647,50 +646,27 @@ async fn the_0x1_world_shows_a_city_from_its_own_pictures() {
     }
 }
 
-/// The page links to the product's own Telegram sign-in, and only where the
-/// registry names one.
+/// AIS has no provider sign-in: a request that asks for one gets the ordinary
+/// page, and discovery offers none.
 #[tokio::test]
-async fn telegram_is_the_products_own_sign_in_from_its_registry_record() {
-    const WAY: &str = "class=\"world-secondary\" href=\"https://nilx.one/auth?provider=telegram\"";
+async fn a_provider_in_the_request_changes_nothing() {
     let app = app().await;
-    let flow = open(&app, "0x1", ONE_CALLBACK, None).await;
-    assert!(flow.page.contains(WAY), "{}", flow.page);
-
-    // It stays next to the password and leaves the new account alone.
-    let refused = flow
-        .post(
-            &app,
-            &[
-                ("step", "sign_in"),
-                ("pub_dress", "0x0nobody"),
-                ("password", PASSWORD),
-            ],
-        )
-        .await;
-    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
-    assert!(refused.body.contains(WAY), "{}", refused.body);
-    let register = flow
-        .post(
-            &app,
-            &[("step", "identify"), ("prefix", "0"), ("slug", "nobody")],
-        )
-        .await;
-    assert!(register.body.contains("name=\"assignment\""));
-    assert!(!register.body.contains(WAY));
-
-    // A page held to one address stays with its password: Telegram could
-    // answer for another one.
-    let (_, registered) = register_cell_for(&app, "0x1", "0", "held").await;
-    let hint = set_cookie(&registered.headers, "__Host-ais_hint").expect("hint");
-    let held = open_with_resume(&app, "0x1", ONE_CALLBACK, Some(&hint), Some("0x0held")).await;
-    assert_eq!(hidden(&held.page, "step"), "sign_in");
-    assert!(!held.page.contains(WAY));
-
-    // A client without the field has no button.
-    for (client_id, callback) in [("prism", PRISM_CALLBACK), ("nilx-one", ONE_CALLBACK)] {
-        let other = open(&app, client_id, callback, None).await;
-        assert!(!other.page.contains("world-secondary"), "{client_id}");
-    }
+    let mut url = Url::parse(&format!("{ISSUER}/0x1")).unwrap();
+    url.query_pairs_mut()
+        .append_pair("response_type", "code")
+        .append_pair("redirect_uri", ONE_CALLBACK)
+        .append_pair("scope", "openid pub_dress")
+        .append_pair("state", "the-state")
+        .append_pair("nonce", "the-nonce")
+        .append_pair("code_challenge", &code_challenge(VERIFIER))
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("provider", "telegram");
+    let page = send(&app, get(&format!("/0x1?{}", url.query().unwrap()))).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(hidden(&page.body, "step"), "identify");
+    assert!(!page.body.contains("Telegram"), "{}", page.body);
+    let discovery = send(&app, get("/.well-known/openid-configuration")).await;
+    assert!(!discovery.body.contains("providers_supported"));
 }
 
 /// What needs a script is hidden until that script is there.

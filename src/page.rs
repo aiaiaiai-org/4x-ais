@@ -197,9 +197,6 @@ pub struct View<'a> {
     /// A Telegram chat login: the page runs inside Telegram and hands its
     /// signed `initData` to the client through the code exchange.
     pub telegram: bool,
-    /// Where this same request continues through Telegram, when AIS can take
-    /// it there. The page never offers a way in that would be refused.
-    pub telegram_sign_in: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -317,18 +314,6 @@ pub fn render(view: &View<'_>, status: StatusCode, step: Step<'_>) -> Response {
     };
     let cell_entry = matches!(&step, Step::Identify { .. }) && view.skin == Skin::Cell;
     let credential_autofill = cell_entry || matches!(&step, Step::SignIn { .. });
-    // The other way in stands next to the password, never next to a new one.
-    let telegram_sign_in = view
-        .telegram_sign_in
-        .filter(|_| matches!(&step, Step::Identify { .. } | Step::SignIn { .. }))
-        .map(|href| {
-            format!(
-                "<a class=\"world-secondary\" href=\"{}\">{ICON_TELEGRAM}<span class=\"visually-hidden\">{} </span>Telegram</a>",
-                escape(href),
-                t("Sign in with", "Увійти через", "Войти через"),
-            )
-        })
-        .unwrap_or_default();
     // Reaching the password form confirms address resolution only.
     let reaction = if !one {
         ""
@@ -523,7 +508,7 @@ pub fn render(view: &View<'_>, status: StatusCode, step: Step<'_>) -> Response {
     };
     let body = format!(
         "{kicker}<h1>{title}</h1>{subtitle}{notice}<form class=\"identity-form ecosystem-auth-form\" method=\"post\" action=\"/authorize\"{reaction}>\
-         {request}{form}</form>{telegram_sign_in}{origin}",
+         {request}{form}</form>{origin}",
         kicker = kicker(view.world, Some(view.product)),
     );
     document(
@@ -937,8 +922,6 @@ const ICON_ENTER: &str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
 const ICON_EYE: &str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
     <path d=\"M2.5 12C5 7.8 8.2 5.7 12 5.7s7 2.1 9.500 6.300C19 16.200 15.800 18.300 12 18.300S5 16.200 2.500 12Z\"/>\
     <circle cx=\"12\" cy=\"12\" r=\"3\"/><path class=\"world-eye__shut\" d=\"M4 4l16 16\"/></svg>";
-const ICON_TELEGRAM: &str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
-    <path class=\"world-plane\" d=\"M21.700 3.300 2.900 10.600c-.9.4-.9 1.200-.1 1.500l4.700 1.500 1.800 5.700c.2.7 1 .9 1.500.4l2.700-2.500 4.900 3.600c.7.5 1.500.2 1.700-.7l3-15.500c.200-1-.5-1.600-1.400-1.300ZM9 14.100l8.900-6.700-7.200 7.700-.4 3.300Z\"/></svg>";
 const ICON_LINK: &str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
     <path d=\"M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1\"/></svg>";
 

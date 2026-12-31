@@ -102,10 +102,8 @@ skin over the same markup, fields and flow (`body.world-0x1` in
   [static/world/README.md](../static/world/README.md).
 - The header is the same `aiaiaiai AIS × 0x1`; the product stands apart as a
   badge, and `×` is there for screen readers only.
-- Gold is the way in, cyan the other one. **Telegram** is the
-  product's own sign-in, linked where its registry record names one
-  (`telegram_sign_in_uri`, [runtime](runtime.md)). A page held to one address
-  does not offer it, because Telegram may answer for another one.
+- Gold is the way in. There is no Telegram button: 0x1's own Telegram sign-in
+  opens a session AIS knows nothing about, so the page does not lead there.
 - The entry step says how a new person starts, since the button reads
   *Sign in*: a new name without a password.
 - The Avaia's face follows the sign-in (neutral, impatient, happy, sad), and

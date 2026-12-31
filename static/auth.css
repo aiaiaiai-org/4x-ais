@@ -674,10 +674,9 @@ body.world-0x1 .ecosystem-auth-panel .world-eye:not([hidden]) {
 .world-eye .world-eye__shut { visibility: hidden; }
 .world-eye[aria-pressed="true"] .world-eye__shut { visibility: visible; }
 
-/* Gold is the way in; cyan the other one. */
+/* Gold is the way in. */
 body.world-0x1 .ecosystem-auth-panel button[type='submit'],
-body.world-0x1 .ecosystem-auth-panel .world-primary,
-body.world-0x1 .ecosystem-auth-panel .world-secondary {
+body.world-0x1 .ecosystem-auth-panel .world-primary {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -703,26 +702,12 @@ body.world-0x1 .ecosystem-auth-panel .world-primary {
     inset 0 1px 0 rgba(255, 246, 224, 0.85),
     inset 0 0 0 1px rgba(255, 226, 170, 0.6);
 }
-body.world-0x1 .ecosystem-auth-panel .world-secondary {
-  margin-top: 0.75rem;
-  border-color: var(--w-glow);
-  background: rgba(34, 44, 70, 0.42);
-  color: var(--w-ink);
-  font-weight: 500;
-  box-shadow: 0 0 14px rgba(127, 205, 255, 0.35), inset 0 0 14px rgba(127, 205, 255, 0.14);
-}
-.ecosystem-auth-panel .world-secondary .world-plane {
-  fill: currentColor;
-  stroke: none;
-}
 @media (hover: hover) {
   body.world-0x1 .ecosystem-auth-panel button[type='submit']:hover,
   body.world-0x1 .ecosystem-auth-panel .world-primary:hover { filter: brightness(1.06); }
-  body.world-0x1 .ecosystem-auth-panel .world-secondary:hover { background: rgba(70, 104, 146, 0.45); }
 }
 body.world-0x1 .ecosystem-auth-panel button[type='submit']:active,
-body.world-0x1 .ecosystem-auth-panel .world-primary:active,
-body.world-0x1 .ecosystem-auth-panel .world-secondary:active {
+body.world-0x1 .ecosystem-auth-panel .world-primary:active {
   transform: scale(0.985);
 }
 body.world-0x1 .ecosystem-auth-panel button[type='submit'] svg,
@@ -761,8 +746,7 @@ body.world-0x1 .ecosystem-auth-panel :focus-visible {
   border-radius: 0.75rem;
 }
 body.world-0x1 .ecosystem-auth-panel button[type='submit']:focus-visible,
-body.world-0x1 .ecosystem-auth-panel .world-primary:focus-visible,
-body.world-0x1 .ecosystem-auth-panel .world-secondary:focus-visible {
+body.world-0x1 .ecosystem-auth-panel .world-primary:focus-visible {
   border-radius: 1.35rem;
 }
 
