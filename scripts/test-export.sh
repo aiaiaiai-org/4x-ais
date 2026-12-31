@@ -48,7 +48,7 @@ printf '#!/bin/sh\necho "no such volume" >&2\nexit 1\n' >"$work/bin/docker"
 chmod +x "$work/bin/docker"
 : >"$work/provider"
 PATH="$work/bin:$PATH" AIS_MINT_SECRETS=yes sh deploy/prepare-runtime-env.sh "$work/old/runtime.env" "$work/provider"
-printf 'AIS_DISCORD_OAUTH_CLIENT_ID=123456789012345678\nAIS_DISCORD_OAUTH_CLIENT_SECRET=discord-test-secret\n' >>"$work/old/runtime.env"
+printf 'AIS_THREADS_APP_ID=123456789012345678\nAIS_THREADS_APP_SECRET=threads-test-secret\n' >>"$work/old/runtime.env"
 mkdir "$work/volume"
 serve_jwks "$work/old/runtime.env" "$work/volume/ais.db" >"$work/old.jwks"
 before="$(sha256sum "$work"/volume/*)"
@@ -64,7 +64,7 @@ test "$(sha256sum "$work"/volume/*)" = "$before"
 grep -qx "export: sha256 $(sha256sum "$work/state.age" | cut -d' ' -f1)" "$work/log"
 grep -qx 'export: the client registry is the reviewed one' "$work/log"
 grep -qx 'export: identities 0' "$work/log"
-for name in AIS_SIGNING_KEY AIS_SECRET AIS_PASSWORD_PEPPER AIS_DISCORD_OAUTH_CLIENT_SECRET; do
+for name in AIS_SIGNING_KEY AIS_SECRET AIS_PASSWORD_PEPPER AIS_THREADS_APP_SECRET; do
   value="$(sed -n "s/^$name=//p" "$work/old/runtime.env")"
   test -n "$value"
   if grep -qF -- "$value" "$work/log"; then

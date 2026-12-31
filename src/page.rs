@@ -197,9 +197,6 @@ pub struct View<'a> {
     /// A Telegram chat login: the page runs inside Telegram and hands its
     /// signed `initData` to the client through the code exchange.
     pub telegram: bool,
-    /// Where this same request continues through Telegram, when AIS can take
-    /// it there. The page never offers a way in that would be refused.
-    pub telegram_sign_in: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -317,18 +314,6 @@ pub fn render(view: &View<'_>, status: StatusCode, step: Step<'_>) -> Response {
     };
     let cell_entry = matches!(&step, Step::Identify { .. }) && view.skin == Skin::Cell;
     let credential_autofill = cell_entry || matches!(&step, Step::SignIn { .. });
-    // The other way in stands next to the password, never next to a new one.
-    let telegram_sign_in = view
-        .telegram_sign_in
-        .filter(|_| matches!(&step, Step::Identify { .. } | Step::SignIn { .. }))
-        .map(|href| {
-            format!(
-                "<a class=\"world-secondary\" href=\"{}\">{ICON_TELEGRAM}<span class=\"visually-hidden\">{} </span>Telegram</a>",
-                escape(href),
-                t("Sign in with", "Увійти через", "Войти через"),
-            )
-        })
-        .unwrap_or_default();
     // Reaching the password form confirms address resolution only.
     let reaction = if !one {
         ""
@@ -523,7 +508,7 @@ pub fn render(view: &View<'_>, status: StatusCode, step: Step<'_>) -> Response {
     };
     let body = format!(
         "{kicker}<h1>{title}</h1>{subtitle}{notice}<form class=\"identity-form ecosystem-auth-form\" method=\"post\" action=\"/authorize\"{reaction}>\
-         {request}{form}</form>{telegram_sign_in}{origin}",
+         {request}{form}</form>{origin}",
         kicker = kicker(view.world, Some(view.product)),
     );
     document(
@@ -537,7 +522,6 @@ pub fn render(view: &View<'_>, status: StatusCode, step: Step<'_>) -> Response {
             telegram: view.telegram,
             credential_autofill,
             avaia: one,
-            telegram_login: false,
         },
     )
 }
@@ -652,64 +636,6 @@ pub fn error_page(
         &body,
         "",
         Scripts::default(),
-    )
-}
-
-/// What the Telegram sign-in page carries to its script.
-pub(crate) struct TelegramLogin<'a> {
-    pub client_id: &'a str,
-    pub redirect_uri: &'a str,
-    pub state: &'a str,
-    pub nonce: &'a str,
-    pub cancel_href: &'a str,
-    pub redirect_origin: &'a str,
-}
-
-/// The 0x1 Telegram sign-in step. It has no password field: the button opens
-/// Telegram's own window, and the script posts back what Telegram signed.
-pub(crate) fn telegram_login_page(language: Language, login: &TelegramLogin<'_>) -> Response {
-    let t = |en: &'static str, uk: &'static str, ru: &'static str| language.pick(en, uk, ru);
-    let heading = t("Sign in to 0x1", "Увійти в 0x1", "Вход в 0x1");
-    let body = format!(
-        "{kicker}<h1>{heading}</h1>\
-         <form id=\"telegram-login\" method=\"post\" action=\"{action}\" data-client-id=\"{client_id}\" \
-         data-nonce=\"{nonce}\">\
-         <input type=\"hidden\" name=\"state\" value=\"{state}\">\
-         <input type=\"hidden\" name=\"id_token\" value=\"\">\
-         <button type=\"button\" class=\"world-primary\" hidden>{ICON_TELEGRAM}{open}</button>\
-         <p class=\"identity-error\" role=\"alert\" data-telegram-failure hidden>{failed}</p>\
-         <noscript><p class=\"identity-error\">{no_script}</p></noscript>\
-         </form><a class=\"world-secondary\" href=\"{cancel}\">{cancel_label}</a>",
-        kicker = kicker(World::OneX, Some("0x1")),
-        action = escape(login.redirect_uri),
-        client_id = escape(login.client_id),
-        nonce = escape(login.nonce),
-        state = escape(login.state),
-        cancel = escape(login.cancel_href),
-        open = t("Open Telegram", "Відкрити Telegram", "Открыть Telegram"),
-        failed = t(
-            "Telegram did not confirm the sign-in. Allow the pop-up window and try again.",
-            "Telegram не підтвердив вхід. Дозвольте спливне вікно і спробуйте ще раз.",
-            "Telegram не подтвердил вход. Разрешите всплывающее окно и попробуйте ещё раз.",
-        ),
-        no_script = t(
-            "Signing in with Telegram needs JavaScript.",
-            "Для входу через Telegram потрібен JavaScript.",
-            "Для входа через Telegram нужен JavaScript.",
-        ),
-        cancel_label = t("Back", "Назад", "Назад"),
-    );
-    document(
-        language,
-        World::OneX,
-        StatusCode::OK,
-        heading,
-        &body,
-        login.redirect_origin,
-        Scripts {
-            telegram_login: true,
-            ..Scripts::default()
-        },
     )
 }
 
@@ -996,8 +922,6 @@ const ICON_ENTER: &str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
 const ICON_EYE: &str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
     <path d=\"M2.5 12C5 7.8 8.2 5.7 12 5.7s7 2.1 9.500 6.300C19 16.200 15.800 18.300 12 18.300S5 16.200 2.500 12Z\"/>\
     <circle cx=\"12\" cy=\"12\" r=\"3\"/><path class=\"world-eye__shut\" d=\"M4 4l16 16\"/></svg>";
-const ICON_TELEGRAM: &str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
-    <path class=\"world-plane\" d=\"M21.700 3.300 2.900 10.600c-.9.4-.9 1.200-.1 1.500l4.700 1.500 1.800 5.700c.2.7 1 .9 1.500.4l2.700-2.500 4.900 3.600c.7.5 1.500.2 1.700-.7l3-15.500c.200-1-.5-1.600-1.400-1.300ZM9 14.100l8.900-6.700-7.200 7.700-.4 3.300Z\"/></svg>";
 const ICON_LINK: &str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
     <path d=\"M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1\"/></svg>";
 
@@ -1030,15 +954,12 @@ pub(crate) struct Scripts {
     /// The same-origin password-manager AutoFill script of the sign-in step.
     credential_autofill: bool,
     avaia: bool,
-    /// Telegram's Login library and the script that posts its ID token, for
-    /// the Telegram sign-in page, which has no password field.
-    telegram_login: bool,
 }
 
 impl Scripts {
     fn tags(self) -> String {
         format!(
-            "{}{}{}{}",
+            "{}{}{}",
             if self.telegram { TELEGRAM_SCRIPTS } else { "" },
             if self.credential_autofill {
                 CREDENTIAL_SCRIPT_TAG
@@ -1050,22 +971,12 @@ impl Scripts {
             } else {
                 ""
             },
-            if self.telegram_login {
-                concat!(
-                    r#"<script src="https://oauth.telegram.org/js/telegram-login.js" defer></script>"#,
-                    r#"<script src="/static/telegram-login.js" defer></script>"#
-                )
-            } else {
-                ""
-            },
         )
     }
 
     fn policy(self) -> &'static str {
         if self.telegram {
             "script-src 'self' https://telegram.org; "
-        } else if self.telegram_login {
-            "script-src 'self' https://oauth.telegram.org; "
         } else if self.credential_autofill || self.avaia {
             "script-src 'self'; "
         } else {

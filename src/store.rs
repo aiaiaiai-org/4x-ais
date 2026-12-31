@@ -121,11 +121,6 @@ CREATE TABLE IF NOT EXISTS telegram_links (
     revision INTEGER NOT NULL CHECK (revision > 0)
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS discord_links (
-    subject BLOB PRIMARY KEY NOT NULL REFERENCES identities(subject),
-    discord_id TEXT NOT NULL UNIQUE
-) STRICT;
-
 -- Social profiles a person proved to hold (docs/meta-connected-profiles.md).
 -- An account id is the provider's, and scoped to the provider app that read
 -- it. Level 1 is the person's own main profile, at most one; level 2 is a
@@ -178,13 +173,6 @@ pub struct Identity {
     pub subject: [u8; 32],
     pub pub_dress: String,
     pub password_hash: String,
-}
-
-/// Provider account IDs are taken only from a verified provider response.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ProviderAccount {
-    Telegram(i64),
-    Discord(String),
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -648,56 +636,6 @@ impl Store {
         password_hash: &str,
         now: u64,
     ) -> Result<Registration, StoreError> {
-        self.register_identity(pub_dress, prefix_assigned, password_hash, now, None)
-            .await
-    }
-
-    pub(crate) async fn register_provider(
-        &self,
-        pub_dress: &PubDress,
-        password_hash: &str,
-        now: u64,
-        provider: &ProviderAccount,
-    ) -> Result<Registration, StoreError> {
-        self.register_identity(pub_dress, true, password_hash, now, Some(provider))
-            .await
-    }
-
-    pub(crate) async fn identity_for_provider(
-        &self,
-        provider: &ProviderAccount,
-    ) -> Result<Option<Identity>, StoreError> {
-        let row = match provider {
-            ProviderAccount::Telegram(id) => {
-                sqlx::query(
-                    "SELECT identities.subject, pub_dress, password_hash FROM identities \
-                 JOIN telegram_links USING (subject) WHERE telegram_id = ?",
-                )
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?
-            }
-            ProviderAccount::Discord(id) => {
-                sqlx::query(
-                    "SELECT identities.subject, pub_dress, password_hash FROM identities \
-                 JOIN discord_links USING (subject) WHERE discord_id = ?",
-                )
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?
-            }
-        };
-        Ok(row.map(identity))
-    }
-
-    async fn register_identity(
-        &self,
-        pub_dress: &PubDress,
-        prefix_assigned: bool,
-        password_hash: &str,
-        now: u64,
-        provider: Option<&ProviderAccount>,
-    ) -> Result<Registration, StoreError> {
         let Ok(label) = PubDressLabel::stem(pub_dress) else {
             return Ok(Registration::Unrepresentable);
         };
@@ -724,32 +662,6 @@ impl Store {
                 return Ok(Registration::Taken);
             }
             Err(error) => return Err(error.into()),
-        }
-        let link = match provider {
-            Some(ProviderAccount::Telegram(id)) => Some(
-                sqlx::query(
-                    "INSERT INTO telegram_links (subject, telegram_id, revision) VALUES (?, ?, 1)",
-                )
-                .bind(subject.as_slice())
-                .bind(id)
-                .execute(&mut *tx)
-                .await,
-            ),
-            Some(ProviderAccount::Discord(id)) => Some(
-                sqlx::query("INSERT INTO discord_links (subject, discord_id) VALUES (?, ?)")
-                    .bind(subject.as_slice())
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await,
-            ),
-            None => None,
-        };
-        match link {
-            Some(Err(sqlx::Error::Database(error))) if error.is_unique_violation() => {
-                return Ok(Registration::Taken);
-            }
-            Some(Err(error)) => return Err(error.into()),
-            _ => {}
         }
         tx.commit().await?;
         Ok(Registration::Registered(Identity {
